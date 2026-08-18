@@ -1,0 +1,14 @@
+{
+  "name": "MiniNote PHP Workspace",
+  "short_name": "MiniNote",
+  "start_url": "./index.php?page=dashboard",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#5b5bd6",
+  "lang": "fa",
+  "dir": "rtl",
+  "icons": [
+    {"src":"assets/app-icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}
+  ]
+}
