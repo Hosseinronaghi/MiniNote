@@ -38,7 +38,7 @@ function seed_link_types(PDO $db): void
     }
 }
 
-function link_types(PDO $db = null, int $uid = 0): array
+function link_types(?PDO $db = null, int $uid = 0): array
 {
     $fallback = default_link_types();
     if (!$db) return $fallback;
@@ -186,7 +186,7 @@ function firefox_timestamp_to_sql($value): ?string
 {
     if (!is_numeric($value) || (float)$value <= 0) return null;
     $raw = (float)$value;
-    $seconds = $raw > 1000000000000 ? $raw / 1000000 : ($raw > 10000000000 ? $raw / 1000 : $raw);
+    $seconds = $raw > 100000000000000 ? $raw / 1000000 : ($raw > 100000000000 ? $raw / 1000 : $raw);
     if ($seconds < 946684800 || $seconds > 4102444800) return null;
     return date('Y-m-d H:i:s', (int)$seconds);
 }
@@ -336,7 +336,10 @@ function import_bookmark_items(PDO $db, int $uid, array $items, string $source, 
     $autoClassify = !array_key_exists('auto_classify', $options) || !empty($options['auto_classify']);
     $analysisOnly = !empty($options['analysis_only']);
     $report = ['total'=>count($items),'new'=>0,'duplicates'=>0,'invalid'=>0,'tracking_cleaned'=>0,'types'=>[],'folders'=>[],'source'=>$source];
-    $existing = $db->prepare('SELECT id FROM links WHERE user_id=? AND normalized_url=? LIMIT 1');
+    $existingNorms = [];
+    $uq = $db->prepare('SELECT normalized_url FROM links WHERE user_id=?');
+    $uq->execute([$uid]);
+    foreach ($uq->fetchAll(PDO::FETCH_COLUMN) as $u) $existingNorms[(string)$u] = true;
     $seen = [];
     $insert = $db->prepare('INSERT INTO links(user_id,title,url,normalized_url,link_type,folder,description,is_favorite,source,source_folder,source_guid,source_added_at,source_modified_at,imported_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     if (!$analysisOnly) $db->beginTransaction();
@@ -348,9 +351,7 @@ function import_bookmark_items(PDO $db, int $uid, array $items, string $source, 
             if ($clean !== $raw) $report['tracking_cleaned']++;
             $norm = normalized_link_url($clean);
             if ($norm === '') { $report['invalid']++; continue; }
-            if (isset($seen[$norm])) { $report['duplicates']++; continue; }
-            $existing->execute([$uid,$norm]);
-            if ($existing->fetchColumn()) { $report['duplicates']++; $seen[$norm]=true; continue; }
+            if (isset($seen[$norm]) || isset($existingNorms[$norm])) { $report['duplicates']++; $seen[$norm]=true; continue; }
             $seen[$norm]=true;
             $title = trim((string)($item['title'] ?? '')) ?: ((string)(parse_url($clean, PHP_URL_HOST) ?: $clean));
             $organizedFolder = trim((string)($item['folder'] ?? ''));
@@ -480,7 +481,7 @@ function curl_head_once(string $url, string $ip, int $timeout = 6): array
             },
         ];
         if ($head) $opts[CURLOPT_NOBODY] = true;
-        else { $opts[CURLOPT_HTTPGET] = true; $opts[CURLOPT_RANGE] = '0-0'; $opts[CURLOPT_WRITEFUNCTION] = fn($ch,$data)=>strlen($data); }
+        else { $received=0;$opts[CURLOPT_HTTPGET] = true; $opts[CURLOPT_RANGE] = '0-0'; $opts[CURLOPT_WRITEFUNCTION] = function($ch,$data)use(&$received){$received+=strlen($data);return $received>65536?0:strlen($data);}; }
         curl_setopt_array($ch,$opts);
         curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
@@ -658,7 +659,7 @@ function fetch_link_metadata(string $url, int $timeout = 8): array
         if(!in_array($scheme,['http','https'],true)||!in_array($port,[80,443],true)) return ['ok'=>false,'error'=>'این نشانی برای واکشی سروری مجاز نیست.'];
         $ips=resolve_public_host($host); if(!$ips) return ['ok'=>false,'error'=>'دامنه به IP عمومی قابل‌اعتماد resolve نشد.'];
         $resolveIp=str_contains($ips[0],':')?'['.$ips[0].']':$ips[0];
-        $headers=[];$body='';$max=650000;
+        $headers=[];$body='';$max=650000;$tooLarge=false;
         $ch=curl_init($current);
         curl_setopt_array($ch,[
             CURLOPT_RETURNTRANSFER=>false,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT=>min(5,$timeout),CURLOPT_TIMEOUT=>$timeout,
@@ -666,9 +667,9 @@ function fetch_link_metadata(string $url, int $timeout = 8): array
             CURLOPT_PROTOCOLS=>CURLPROTO_HTTP|CURLPROTO_HTTPS,CURLOPT_REDIR_PROTOCOLS=>CURLPROTO_HTTP|CURLPROTO_HTTPS,
             CURLOPT_RESOLVE=>[$host.':'.$port.':'.$resolveIp],CURLOPT_ENCODING=>'',
             CURLOPT_HEADERFUNCTION=>function($ch,$line)use(&$headers){$len=strlen($line);$pos=strpos($line,':');if($pos!==false)$headers[strtolower(trim(substr($line,0,$pos)))]=trim(substr($line,$pos+1));return $len;},
-            CURLOPT_WRITEFUNCTION=>function($ch,$data)use(&$body,$max){$left=$max-strlen($body);if($left>0)$body.=substr($data,0,$left);return strlen($data);},
+            CURLOPT_WRITEFUNCTION=>function($ch,$data)use(&$body,$max,&$tooLarge){if(strlen($body)+strlen($data)>$max){$tooLarge=true;return 0;}$body.=$data;return strlen($data);},
         ]);
-        curl_exec($ch);$status=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);$contentType=(string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE);$err=curl_error($ch);curl_close($ch);
+        $transferOk=curl_exec($ch);$status=(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE);$contentType=(string)curl_getinfo($ch,CURLINFO_CONTENT_TYPE);$err=curl_error($ch);curl_close($ch);if($tooLarge)return ['ok'=>false,'error'=>'پاسخ سایت از سقف امن بیشتر بود.'];if($transferOk===false)return ['ok'=>false,'error'=>$err?:'سایت پاسخ نداد.'];
         if($status>=300&&$status<400&&!empty($headers['location'])){$next=resolve_relative_url($current,(string)$headers['location']);if($next===''||$next===$current)break;$current=$next;continue;}
         if($status===0)return ['ok'=>false,'error'=>$err?:'سایت پاسخ نداد.'];
         $html=$body;break;

@@ -1,32 +1,75 @@
-# Upgrade Guide — MiniNote 1.4.0
+# Upgrade Guide — MiniNote 1.9.0
 
-## Before upgrading
+## ارتقا به 1.9.0
 
-1. Back up the current SQLite database and private uploads.
-2. Keep the existing `mininote-data` directory untouched.
-3. Replace application files only.
-4. Open the application once after deployment so schema migrations can run.
-5. Open **Settings → System Health / Security Review** and resolve any red checks.
+برای ارتقا از نسخهٔ ۱.۸.۰، فایل `RELEASE-1.9.0-FA.md` را بخوان. بسته با همان کلید انتشار قبلی امضا شده و اسکیما به ۱۹۰ ارتقا می‌یابد.
 
-## Upgrade from 1.3.x
+## ارتقا به 1.7.0
 
-1. Download `mininote-php-workspace-v1.4.0.zip`.
-2. Replace the web application files with the contents of `mininote-app/`.
-3. Do **not** overwrite or delete the external `mininote-data` directory.
-4. Sign in and open Settings.
-5. Create a new 1.4.0 backup after confirming the app works.
+راهنمای `RELEASE-1.7.0-FA.md` را بخوان. ZIP کامل را از پنل نصب کن؛ schema به 170 ارتقا می‌یابد. داده‌های قبلی و config.php حفظ می‌شوند. برای دریافت مشخصات فیلم/سریال، توکن TMDB را در تنظیمات سرور اضافه کن؛ ثبت دستی به توکن نیاز ندارد. ارتقای واقعی از 1.6.6، 1.6.7 و 1.6.8 تست شده است.
 
-The 1.4.0 migration adds version-history, activity-log and project-stage dependency tables. Existing content is preserved.
+## ارتقا به 1.6.8
 
-## Backup restore
+ابتدا راهنمای `RELEASE-1.6.8-FA.md` را بخوان. کد کامل را از پنل نصب کن؛ schema همچنان 164 است و از 1.6.6 به‌صورت خودکار ایندکس‌ها ارتقا می‌یابند. پشتیبان 1.6.6 هم با اعتبارسنجی schema واقعی قابل بازیابی است. برای نخستین ارتقا از نسخه‌های قدیمی بازهٔ بدون درخواست همزمان انتخاب کن.
 
-The UI intentionally creates/downloads/deletes backups but does not perform a one-click destructive restore. To restore safely:
+## ارتقا به 1.6.6
 
-1. Put the site in maintenance/offline mode.
-2. Make a copy of the current `mininote-data` directory.
-3. Extract the selected MiniNote backup outside the web root.
-4. Replace `database/app.sqlite` and, when required, the corresponding private upload tree.
-5. Restore secure permissions (`0700` directories, `0600` private files where supported).
-6. Bring the site online and run **Settings → System Health**.
+از نسخهٔ 1.6.5، پس از Backup، ZIP کامل 1.6.6 را از پنل بروزرسانی نصب کن. ساختار دیتابیس همچنان `163` است؛ داده‌ها و `config.php` محلی را جایگزین نکن. صفحه را Refresh کن تا فایل‌های رابط نسخهٔ جدید بارگیری شوند. در نسخه‌های قدیمی‌تر که Backup با خطای «There is no active transaction» متوقف می‌شود، ابتدا اصلاح Backup توضیح‌داده‌شده در بخش بعد را اعمال کن. گزارش بازبینی در `AUDIT-1.6.6-FA.md` قرار دارد.
 
-This deliberate workflow prevents an accidental browser action from overwriting a live workspace.
+## ارتقا از 1.6.4 در صورت خطای Backup
+
+ابتدا فایل `app/professional.php` را از ZIP نسخهٔ 1.6.5 با File Manager یا SFTP در همین مسیر روی هاست جایگزین کن. بعد از بخش «پشتیبان‌گیری امن» یک Backup دستی بساز و وجود فایل ZIP را بررسی کن. سپس ZIP کامل نسخهٔ 1.6.5 را در پنل بروزرسانی نصب کن. دیتابیس را حذف یا جایگزین نکن؛ Schema تغییر نکرده است.
+
+## ارتقا از 1.6.3
+
+نسخهٔ 1.6.3 هنگام ورود متن به چک‌لیست خطای تراکنش می‌داد. نسخهٔ 1.6.5 این خطا را رفع می‌کند؛ پس از Backup، فایل‌های کد را جایگزین کن یا ZIP را از پنل بروزرسانی نصب کن. تغییر Schema لازم نیست. اگر پیش از این پیام خطا را دیدی، آن ورودی ذخیره نشده و باید دوباره آن را وارد کنی.
+
+## ارتقا از 1.6.2
+
+نسخهٔ 1.6.3 امکان ورود گروهی موارد چک‌لیست از فایل متنی UTF-8 یا متن چسبانده‌شده را اضافه می‌کند. پس از تهیهٔ نسخهٔ پشتیبان، ZIP جدید را از پنل بروزرسانی نصب کن یا فایل‌های کد را جایگزین کن. تغییر ساختار دیتابیس لازم نیست و Schema همچنان `163` است. صفحه را یک بار Refresh کن.
+
+## قبل از ارتقا
+
+1. سایت را موقتاً از تغییرات کاربران دور نگه دار.
+2. از دیتابیس و همه فایل‌های Runtime فعلی یک کپی خارج از Web Root بگیر.
+3. اگر از نسخه 1.6.x استفاده می‌کنی، ترجیحاً از «تنظیمات ← بروزرسانی» و ZIP رسمی استفاده کن؛ Updater پیش از تغییر کد Backup داده و Snapshot کد می‌سازد.
+4. در ارتقای دستی، `config.php` و پوشه داده خصوصی را جایگزین یا حذف نکن.
+5. ابتدا ارتقا را روی کپی داده واقعی یا محیط Staging آزمایش کن.
+
+## ارتقا از 1.6.0 یا 1.6.1
+
+1. فایل‌های کد نسخه 1.6.2 را جایگزین کن یا ZIP را از پنل نصب کن.
+2. نخستین درخواست Migration دیتابیس را تا Schema `163` اجرا می‌کند.
+3. برنامه مسیرهای جدیدی را که در `config.php` قدیمی وجود ندارند از `MININOTE_DATA_PATH` مشتق می‌کند؛ بنابراین فایل تنظیمات محلی محفوظ می‌ماند.
+4. محتوای قدیمی `files-storage/` به `public-files/` خصوصی و محتوای قدیمی `plugins/` به مسیر خصوصی Plugin منتقل می‌شود. کپی مقصد از نظر اندازه/هش کنترل و سپس منبع Web Root حذف می‌شود.
+5. همه نشست‌های ساخته‌شده قبل از Schema جدید یک‌بار از حساب خارج می‌شوند؛ این رفتار برای فعال‌شدن Session Revocation عمدی است.
+6. در PWA یک Refresh انجام بده تا Service Worker و Cache نسخه `1.6.2` جایگزین شوند.
+7. «تنظیمات ← امنیت و سیستم» و سپس یک Backup آزمایشی را بررسی کن.
+
+## تغییرات داده‌ای 1.6.2
+
+- جدول `security_attempts` برای Rate Limit پایدار ساخته می‌شود.
+- ستون `users.session_version` برای باطل‌کردن نشست‌های قدیمی اضافه می‌شود.
+- مسیرهای فایل عمومی دستی و Plugin به فضای خصوصی منتقل می‌شوند.
+- ساختار موجودیت‌ها و مالکیت داده‌های فعلی تغییر نمی‌کند.
+
+## ارتقا از نسخه‌های قدیمی‌تر
+
+برای نسخه پیش از 1.6.0، ابتدا یک کپی کامل از دیتابیس/Uploadها بگیر و ارتقای مرحله‌ای به آخرین 1.6.x را روی Staging امتحان کن. Migrationهای قدیمی به‌صورت idempotent در `initialize_schema()` باقی مانده‌اند، اما جهش بزرگ باید با داده واقعی خودت تست شود.
+
+مسیر قدیمی `storage/app.sqlite` و `storage/uploads/` در اولین اجرا به فضای خصوصی منتقل می‌شود. فایل منبع فقط پس از ساخت مقصد معتبر حذف می‌شود.
+
+## Restore یک Backup
+
+رابط کاربری عمداً Restore مخرب یک‌کلیکی ندارد:
+
+1. سایت را آفلاین/در Maintenance قرار بده.
+2. از وضعیت فعلی یک کپی جدا بگیر.
+3. ZIP را خارج از Web Root استخراج و `backup-manifest.json` را بررسی کن.
+4. دیتابیس را در `database/app.sqlite` و در صورت نیاز درخت‌های `uploads/projects`، `public-files` و `plugins` را به مسیرهای تنظیم‌شده برگردان.
+5. Permissionهای خصوصی را بازنشانی کن.
+6. سایت را باز کن، Migration را کامل کن و Health/Security checks و سناریوهای اصلی را تست کن.
+
+## Rollback کد
+
+Updater یک Snapshot از کد قبلی و فهرست مسیرهای تازه‌ساخته‌شده همان نصب را نگه می‌دارد. Rollback خودکار یا دستی، فایل‌های Snapshot را برمی‌گرداند و مسیرهای جدید ثبت‌شده برای همان بروزرسانی را حذف می‌کند؛ فایل‌های نامرتبطی که فرایند دیگری ساخته باشد عمداً دست‌نخورده می‌ماند. Backup سطح Deployment را نیز حفظ کن.

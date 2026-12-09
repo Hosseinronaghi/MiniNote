@@ -1,0 +1,39 @@
+Options -Indexes
+<IfModule mod_rewrite.c>
+RewriteEngine On
+
+# Never expose internal application code or legacy runtime directories directly.
+RewriteRule ^(?:app|tools|tests|\.github|storage|plugins|files-storage)(?:/|$) - [F,L]
+RewriteRule ^config\.php$ - [F,L]
+
+# Optional friendly public routes. Query-string URLs continue to work as fallback.
+RewriteRule ^login/?$ login.php [QSA,L]
+RewriteRule ^projects/?$ index.php?page=public-projects [QSA,L]
+RewriteRule ^notes/?$ index.php?page=public-notes [QSA,L]
+RewriteRule ^bookmark/?$ index.php?page=public-links [QSA,L]
+RewriteRule ^files/?$ index.php?page=public-files [QSA,L]
+RewriteRule ^file/([A-Za-z0-9_-]+)/?$ public-file.php?token=$1 [QSA,L]
+RewriteRule ^files/manual/(.+)$ public-file.php?manual=$1 [B,QSA,L]
+RewriteRule ^links/?$ index.php?page=public-links [QSA,L]
+RewriteRule ^share/([A-Fa-f0-9]+)/?$ index.php?page=share&token=$1 [QSA,L]
+RewriteRule ^p/(.+)/?$ index.php?page=public-item&type=project&slug=$1 [QSA,L]
+RewriteRule ^n/(.+)/?$ index.php?page=public-item&type=note&slug=$1 [QSA,L]
+RewriteRule ^c/(.+)/?$ index.php?page=public-item&type=checklist&slug=$1 [QSA,L]
+
+# Friendly root project slugs, e.g. /work/sample-project. Keep after all reserved routes.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^([^/]{1,120})/?$ index.php?page=work-route&work_slug=$1 [B,L]
+</IfModule>
+<FilesMatch "(^\.|\.sqlite$|\.db$)">
+    Require all denied
+</FilesMatch>
+
+# v1.4.2 — service-worker updates must never be served from a stale HTTP cache.
+<IfModule mod_headers.c>
+  <Files "sw.js">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </Files>
+</IfModule>

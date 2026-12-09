@@ -1,0 +1,39 @@
+# Runtime data
+/mininote-data/
+/storage/*.sqlite
+/storage/*.sqlite-*
+/storage/*.db
+/storage/uploads/
+/storage/chunks/
+/storage/backups/
+/storage/logs/
+/storage/MIGRATED.txt
+/files-storage/*
+!/files-storage/.htaccess
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.log
+
+# Local environment / secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Generated release artifacts
+*.zip
+
+# Runtime-installed plugins
+/plugins/*
+!/plugins/.htaccess
+!/plugins/README.md

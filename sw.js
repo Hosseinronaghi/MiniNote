@@ -1,10 +1,20 @@
-const CACHE='mininote-shell-v1.4.0';
-const SHELL=['./assets/css/app.css','./assets/js/app.js','./assets/app-icon.svg','./manifest.webmanifest','./offline.html'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).catch(()=>{})));
-self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k))))));
-self.addEventListener('fetch',e=>{
-  if(e.request.method!=='GET')return;
-  const u=new URL(e.request.url);if(u.origin!==location.origin)return;
-  if(/(?:backup\.php|download\.php|media-file\.php|public-file\.php|upload-api\.php)/.test(u.pathname))return;
-  e.respondWith(fetch(e.request).then(r=>{const copy=r.clone();if(r.ok&&['style','script','image','font'].includes(e.request.destination))caches.open(CACHE).then(c=>c.put(e.request,copy));return r;}).catch(()=>caches.match(e.request).then(r=>r||(e.request.mode==='navigate'?caches.match('./offline.html'):Response.error()))));
+const PREFIX='mininote-static:'+self.registration.scope+':';
+const CACHE=PREFIX+'1.9.0';
+const STATIC=['./assets/css/app.css?v=1.9.0','./assets/js/app.js?v=1.9.0','./assets/js/work-publish.js?v=1.9.0','./assets/js/workspace.js?v=1.9.0','./assets/css/workspace.css?v=1.9.0','./assets/app-icon.svg','./manifest.webmanifest','./offline.html'];
+self.addEventListener('install',event=>{self.skipWaiting();event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(STATIC)).catch(()=>{}));});
+self.addEventListener('activate',event=>{event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE&&k.startsWith(PREFIX)).map(k=>caches.delete(k)))),self.clients.claim()]));});
+self.addEventListener('fetch',event=>{
+  const req=event.request;if(req.method!=='GET')return;
+  const url=new URL(req.url);if(url.origin!==self.location.origin)return;
+  // Never cache private pages. A generic pre-cached document is used only when
+  // a navigation cannot reach the server at all.
+  if(req.mode==='navigate'){
+    event.respondWith(fetch(req).catch(()=>caches.match('./offline.html')));
+    return;
+  }
+  // Never intercept PHP endpoints, media, shares or private data.
+  if(url.pathname.endsWith('.php')||url.pathname.includes('/share/'))return;
+  const isStatic=url.href.startsWith(new URL('assets/',self.registration.scope).href)||url.href===new URL('manifest.webmanifest',self.registration.scope).href;
+  if(!isStatic)return;
+  event.respondWith(caches.match(req).then(hit=>hit||fetch(req).then(resp=>{if(resp.ok){const copy=resp.clone();caches.open(CACHE).then(c=>c.put(req,copy));}return resp;})));
 });

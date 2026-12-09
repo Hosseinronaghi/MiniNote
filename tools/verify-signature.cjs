@@ -1,0 +1,12 @@
+const fs=require('fs'),crypto=require('crypto'),path=require('path');
+const root=path.resolve(__dirname,'..');
+const manifest=JSON.parse(fs.readFileSync(path.join(root,'update-manifest.json'),'utf8'));
+const signature=JSON.parse(fs.readFileSync(path.join(root,'update-manifest.sig'),'utf8'));
+const keys=JSON.parse(fs.readFileSync(path.join(root,'release-public-keys.json'),'utf8'));
+delete manifest.files['update-manifest.sig'];
+const sort=value=>Array.isArray(value)?value.map(sort):(value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,sort(value[k])])):value);
+const raw=Buffer.from(keys[signature.key_id]||'','base64');
+if(signature.algorithm!=='Ed25519'||raw.length!==32)throw new Error('Unknown release signer');
+const key=crypto.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),raw]),format:'der',type:'spki'});
+if(!crypto.verify(null,Buffer.from('MiniNote Update Manifest v1\n'+JSON.stringify(sort(manifest))),key,Buffer.from(signature.signature,'base64')))throw new Error('Invalid release signature');
+console.log('Release signature verified');

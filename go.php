@@ -2,6 +2,10 @@
 require __DIR__ . '/app/bootstrap.php';
 $user = require_auth();
 $uid = (int)$user['id'];
+if(!module_user_can($db,$uid,'links','view')){
+    http_response_code(403);
+    exit('دسترسی به پیوندها مجاز نیست.');
+}
 $id = max(0, (int)($_GET['id'] ?? 0));
 $stmt = $db->prepare('SELECT id,url FROM links WHERE id=? AND user_id=?');
 $stmt->execute([$id,$uid]);

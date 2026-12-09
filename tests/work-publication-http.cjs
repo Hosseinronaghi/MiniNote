@@ -1,0 +1,103 @@
+const {spawn}=require('node:child_process');
+const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
+const assert=require('node:assert/strict');const {DatabaseSync}=require('node:sqlite');const {execFileSync}=require('node:child_process');
+
+const root=path.resolve(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'mn190-'));
+const base='http://127.0.0.1:8896';let log='',server,db;
+function client(){
+  let cookie='',csrf='';
+  return async (url,method='GET',form=null,extra={})=>{
+    if(form&&!form.has('csrf')&&csrf)form.set('csrf',csrf);
+    const res=await fetch(base+url,{method,headers:{...(cookie?{cookie}:{}),...extra},body:form,redirect:'manual'});
+    const set=res.headers.get('set-cookie');if(set)cookie=set.split(';')[0];
+    const raw=Buffer.from(await res.arrayBuffer()),html=raw.toString();
+    csrf=html.match(/name="csrf" value="([^"]+)"/)?.[1]||csrf;
+    return {status:res.status,html,raw,headers:res.headers};
+  };
+}
+const params=o=>new URLSearchParams(o);
+(async()=>{
+ const version=process.argv[2];let app=root;
+ if(version){app=path.join(temp,'mininote-app');execFileSync('unzip',['-q',version,'-d',temp]);}
+ const php=process.env.MININOTE_PHP_BINARY||'php';
+ const data=path.join(temp,'data');fs.mkdirSync(data);
+ const env={...process.env,MININOTE_DATA_PATH:data,MININOTE_BASE_URL:base,MININOTE_SETUP_TOKEN:'test-only-upgrade-setup-12345678901234567'};
+ const start=()=>{log='';server=spawn(php,['-d',`session.save_path=${temp}`,'-S','127.0.0.1:8896','-t',app],{env});server.stderr.on('data',x=>log+=x);};
+ const ready=async()=>{for(let i=0;i<80;i++){if(log.includes('started'))return;await new Promise(r=>setTimeout(r,25));}throw Error('PHP startup failed');};
+ const admin=client(),guest=client();start();await ready();
+ assert.equal((await admin('/index.php?page=setup')).status,200);
+ await admin('/index.php?page=setup','POST',params({action:'setup',setup_token:env.MININOTE_SETUP_TOKEN,display_name:'Admin',username:'minitest',password:'test-password-123'}));
+ db=new DatabaseSync(path.join(data,'database/app.sqlite'));
+ assert.equal(db.prepare('SELECT count(*) n FROM users').get().n,1);
+ await admin('/index.php?page=notes');
+ await admin('/index.php','POST',params({action:'save_note',id:0,title:'Fixture note',body:'Test content'}));
+ const note=db.prepare('SELECT id FROM notes').get().id;
+ if(version){
+    assert.equal(+db.prepare("SELECT meta_value FROM app_meta WHERE meta_key='schema_version'").get().meta_value,180);
+    const update=new FormData();update.set('action','install_update_zip');update.set('update_zip',new Blob([fs.readFileSync(process.argv[3])]),'mininote-update.zip');
+    const before=fs.readFileSync(path.join(app,'config.php'));
+    const res=await admin('/index.php','POST',update);
+    assert.equal(res.status,302);
+    assert.equal(fs.readFileSync(path.join(app,'VERSION'),'utf8').trim(),'1.9.0');
+    assert.deepEqual(fs.readFileSync(path.join(app,'config.php')),before);
+    await admin('/index.php?page=dashboard');
+    assert.equal(+db.prepare("SELECT meta_value FROM app_meta WHERE meta_key='schema_version'").get().meta_value,190);
+    assert.equal(db.prepare('SELECT title FROM notes WHERE id=?').get(note).title,'Fixture note');
+    assert(fs.readdirSync(path.join(data,'backups')).some(x=>x.startsWith('mininote-backup-')));
+ }
+ const dataOwner=db.prepare('SELECT id FROM users').get().id;
+ const initial=db.prepare("INSERT INTO notes(user_id,title,body,created_at,updated_at) VALUES(?,?,'Text','2000-01-01',?)");
+ const old=Number(initial.run(dataOwner,'Public item older than private rows','2000-01-01').lastInsertRowid);
+ db.prepare("INSERT INTO public_listings(user_id,entity_type,entity_id,public_slug,is_public,show_on_home,created_at,updated_at) VALUES(?,'note',?,'older-item',1,1,'2000-01-01','2000-01-01')").run(dataOwner,old);
+ db.exec('BEGIN');for(let i=0;i<3001;i++)initial.run(dataOwner,'Private fixture '+i,'2026-01-01');db.exec('COMMIT');
+ let list=await guest('/index.php?page=public-notes');assert.equal(list.status,200);assert(list.html.includes('Public item older than private rows'));assert(!list.html.includes('Private fixture'));
+ await admin('/index.php?page=note&id='+old);
+ await admin('/index.php','POST',params({action:'public_listing_save',entity_type:'note',entity_id:old,public_slug:'older-item',publish_mode:'private'}));
+ db.prepare("INSERT INTO public_section_settings(user_id,entity_type,publish_mode,created_at,updated_at) VALUES(?,'note','all','2000-01-01','2000-01-01')").run(dataOwner);
+ assert.equal((await guest('/index.php?page=public-item&type=note&slug=older-item')).status,404);
+ list=await guest('/index.php?page=public-notes');assert(!list.html.includes('Public item older than private rows'));
+ db.prepare('DELETE FROM notes WHERE id<>?').run(note);
+ db.exec('DELETE FROM public_section_settings');
+ await admin('/index.php?page=note&id='+note);
+ const wa=(o)=>admin('/work-action.php','POST',params(o));
+ assert.equal((await admin('/index.php?page=media-library')).status,200);
+ const form=new FormData();for(const [k,v] of Object.entries({op:'save',source:'upload',kind:'audio',title:'Fixture audio'}))form.set(k,v);
+ // A valid 8 kHz 16-bit mono PCM WAVE, 800 samples.
+ const wav=Buffer.alloc(1644);wav.write('RIFF');wav.writeUInt32LE(1636,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(1600,40);
+ form.set('media_file',new Blob([wav]),'test.wav');
+ await admin('/work-action.php','POST',form);
+ const media=db.prepare('SELECT * FROM work_media').get();assert.equal(media.title,'Fixture audio');
+ const id=media.id;
+ await wa({op:'attach',kind:'note',note,media_id:id});
+ assert.equal(db.prepare('SELECT count(*) n FROM work_notes').get().n,1);
+ const publish=(slug,status,opts={})=>wa({op:'publish',kind:'note',id:note,title:'Published fixture',slug,status,...opts});
+ const page=slug=>'/index.php?page=work-view&work_slug='+slug;
+ await publish('first-fixture','password',{password:'test-public-pass'});
+ const publication=db.prepare('SELECT id FROM work_publications').get().id,stream='/work-file.php?id='+id+'&publication='+publication;
+ assert.equal((await guest(stream)).status,404);
+ assert(!((await guest(page('first-fixture'))).html.includes('Test content')));
+ assert.equal((await guest('/index.php?page=public-item&type=note&slug=note-'+note)).status,404);
+ await guest('/work-action.php','POST',params({unlock:publication,password:'test-public-pass'}));
+ assert((await guest(page('first-fixture'))).html.includes('Test content'));
+ const part=await guest(stream,'GET',null,{Range:'bytes=0-43'});assert.equal(part.status,206);assert.deepEqual(part.raw,wav.subarray(0,44));
+ assert.equal((await guest(stream,'HEAD')).raw.length,0);
+ assert.equal((await guest(stream,'GET',null,{Range:'bytes=5000-'})).status,416);
+ assert.equal((await guest(stream+'&download=1')).status,404);
+ await publish('second-fixture','public',{show_home:1});
+ assert.equal((await guest(page('first-fixture'))).status,302);assert((await guest('/index.php?page=work-route&work_slug=second-fixture')).html.includes('Test content'));
+ assert((await guest('/index.php?page=work-view')).html.includes('Published fixture'));
+ await publish('second-fixture','private');
+ assert.equal((await guest(page('first-fixture'))).status,404);
+ assert.equal((await guest(stream)).status,404);
+ await wa({op:'list-trash',kind:'note','ids[]':note});
+ assert.equal(db.prepare('SELECT count(*) n FROM notes').get().n,0);
+ const trash=db.prepare('SELECT id FROM trash_bin').get().id;
+ await admin('/index.php','POST',params({action:'restore_trash',trash_id:trash}));
+ assert.equal(db.prepare('SELECT count(*) n FROM work_notes').get().n,1);
+ assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+ await wa({op:'save',source:'provider',kind:'video',title:'Platform',locator:'https://youtu.be/dQw4w9WgXcQ'});
+ assert(db.prepare("SELECT 1 FROM work_media WHERE source='youtube'").get());
+ await wa({op:'save',source:'direct',kind:'video',title:'Direct',locator:'https://example.test/clips/cut.mp4'});
+ assert(db.prepare("SELECT 1 FROM work_media WHERE source='direct'").get());
+ console.log('MiniNote publication HTTP passed: upload/Range, password, aliases, legacy route denial, private revocation, provider/direct, bulk trash and restore'+(version?', signed 1.8.0 upgrade':''));
+})().catch(e=>{console.error(e);console.error(log.slice(-3500));process.exitCode=1;}).finally(()=>{db?.close();server?.kill();fs.rmSync(temp,{recursive:true,force:true});});

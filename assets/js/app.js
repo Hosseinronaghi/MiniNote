@@ -1,10 +1,50 @@
+// CSP-compatible confirmations, including Enter-key form submission.
+document.addEventListener('submit',event=>{
+ const message=event.target.getAttribute('data-confirm')||event.submitter?.getAttribute('data-confirm');
+ if(message&&!window.confirm(message)){event.preventDefault();event.stopImmediatePropagation();}
+},true);
 (() => {
+  // v1.6.7 — global toast replacing alert(): fixed bottom, auto-dismiss 4s.
+  window.toast = function(msg, type) {
+    type = type === 'error' ? 'error' : (type === 'success' ? 'success' : 'info');
+    const bg = type === 'error' ? '#b3261e' : (type === 'success' ? '#1e7e34' : '#323232');
+    const el = document.createElement('div');
+    el.className = 'mininote-toast mininote-toast-' + type;
+    el.setAttribute('role', 'status');
+    el.textContent = String(msg || '');
+    el.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9999;max-width:min(92vw,420px);padding:10px 16px;border-radius:10px;font-size:14px;line-height:1.7;color:#fff;background:' + bg + ';box-shadow:0 8px 30px rgba(0,0,0,.25);opacity:0;transition:opacity .2s;pointer-events:none;';
+    document.body.appendChild(el);
+    requestAnimationFrame(() => { el.style.opacity = '1'; });
+    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 250); }, 4000);
+  };
+
   const root = document.documentElement;
+  // v1.6.7 — three-mode theme (light/dark/system) with dynamic theme-color.
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const systemPrefersDark = () => window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+  const applyTheme = mode => {
+    const dark = mode === 'system' ? systemPrefersDark() : mode === 'dark';
+    if (dark) root.dataset.theme = 'dark'; else delete root.dataset.theme;
+    if (themeMeta) themeMeta.content = dark ? '#101216' : '#f5f6f8';
+    document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
+      const label = btn.querySelector('[data-theme-label]');
+      if (label) label.textContent = mode === 'system' ? 'خودکار' : (dark ? 'تیره' : 'روشن');
+      const use = btn.querySelector('use');
+      if (use) use.setAttribute('href', dark ? '#i-moon' : '#i-sun');
+    });
+  };
+  let themeMode = 'light';
+  try { themeMode = localStorage.getItem('theme') || 'light'; } catch (e) {}
+  if (!['light', 'dark', 'system'].includes(themeMode)) themeMode = 'light';
+  applyTheme(themeMode);
   document.querySelectorAll('[data-theme-toggle]').forEach(btn => btn.addEventListener('click', () => {
-    const dark = root.dataset.theme === 'dark';
-    if (dark) delete root.dataset.theme; else root.dataset.theme = 'dark';
-    localStorage.setItem('theme', dark ? 'light' : 'dark');
+    themeMode = themeMode === 'light' ? 'dark' : (themeMode === 'dark' ? 'system' : 'light');
+    try { localStorage.setItem('theme', themeMode); } catch (e) {}
+    applyTheme(themeMode);
   }));
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (themeMode === 'system') applyTheme('system');
+  });
 
   const currentPalette = localStorage.getItem('palette') || root.dataset.palette || 'indigo';
   root.dataset.palette = currentPalette;
@@ -18,9 +58,14 @@
     });
   });
 
-  document.querySelector('[data-menu-toggle]')?.addEventListener('click', () => {
-    document.querySelector('.sidebar')?.classList.toggle('open');
-  });
+  const sidebar=document.querySelector('.sidebar');
+  const menuButtons=[...document.querySelectorAll('[data-menu-toggle]')];
+  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='sidebar-backdrop';backdrop.hidden=true;backdrop.setAttribute('aria-label','بستن فهرست');document.body.append(backdrop);
+  const setMenu=open=>{sidebar?.classList.toggle('open',open);backdrop.hidden=!open;menuButtons.forEach(btn=>btn.setAttribute('aria-expanded',String(open)));if(open)sidebar?.querySelector('a')?.focus();};
+  menuButtons.forEach(btn=>btn.addEventListener('click',()=>setMenu(!sidebar?.classList.contains('open'))));
+  backdrop.addEventListener('click',()=>setMenu(false));
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sidebar?.classList.contains('open')){setMenu(false);menuButtons.find(btn=>btn.offsetParent)?.focus();}});
+  matchMedia('(min-width: 761px)').addEventListener('change',e=>{if(e.matches)setMenu(false);});
 
   document.querySelectorAll('.sortable-list').forEach(list => {
     let dragged = null;
@@ -67,13 +112,14 @@
             window.location.reload();
           } catch (err) {
             box.querySelectorAll('button').forEach(x => x.disabled = false);
-            alert(err?.message || 'جابجایی ذخیره نشد.');
+            toast(err?.message || 'جابجایی ذخیره نشد.', 'error');
           }
         });
       });
     }
 
     list.addEventListener('dragstart', e => {
+      if (e.target.closest('input,textarea,button,a,summary') || list.querySelector('.checklist-inline-form.is-editing')) { e.preventDefault(); return; }
       dragged = e.target.closest('[draggable="true"]');
       if (!dragged) return;
       dragged.classList.add('dragging');
@@ -84,7 +130,7 @@
       const parentId = dragged.dataset.parentId ?? null;
       dragged.classList.remove('dragging');
       dragged = null;
-      try { await saveOrder(parentId); } catch (_) { window.location.reload(); }
+      try { await saveOrder(parentId); window.location.reload(); } catch (_) { window.location.reload(); }
     });
     list.addEventListener('dragover', e => {
       e.preventDefault();
@@ -231,15 +277,18 @@
           fields.import_mode = fd.get('import_mode') || 'import';
         }
 
+        // v1.6.7 — client-side idempotency key: if the response is lost but the
+        // session was created, a retry can be matched to the same key server-side.
+        const clientUploadKey=(window.crypto&&crypto.randomUUID)?crypto.randomUUID().replace(/-/g,''):Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join('');
         const init = await jsonFetch({
-          action:'upload_init', kind:isProject?'project':(isLibrary?'library':'bookmarks'), filename:file.name, size:file.size, fields
+          action:'upload_init', kind:isProject?'project':(isLibrary?'library':'bookmarks'), filename:file.name, size:file.size, fields, client_upload_key:clientUploadKey
         }, 'شروع آپلود', 1);
         uploadId = init.upload_id;
 
         let chunkSize = Math.max(8192, Number(init.chunk_size) || 131072);
         const minChunk = Math.max(4096, Number(init.min_chunk_size) || 16384);
         const maxChunk = Math.max(chunkSize, Number(init.max_chunk_size) || 524288);
-        let offset = 0;
+        let offset = Math.min(file.size,Math.max(0,Number(init.received)||0));
         let successStreak = 0;
         const uploadStartedAt = performance.now();
 
@@ -380,9 +429,9 @@
   // Inputs keep a Paste helper only. Copy is intentionally limited to readable titles/descriptions/content.
   const skipTypes = new Set(['hidden','file','password','checkbox','radio','submit','button','reset','image','color','range','date','time','datetime-local','month','week','number']);
   document.querySelectorAll('input, textarea').forEach(control => {
-    if (control.closest('.clipboard-field') || control.disabled || control.readOnly || control.classList.contains('rich-editor-source')) return;
+    if (control.closest('.clipboard-field') || control.classList.contains('task-title-input') || control.matches('[data-jalali-date],input[type="time"]') || control.disabled || control.readOnly || control.classList.contains('rich-editor-source')) return;
     const type = (control.getAttribute('type') || 'text').toLowerCase();
-    if (control.tagName === 'INPUT' && skipTypes.has(type)) return;
+    if (control.tagName === 'INPUT' && (skipTypes.has(type)||!control.matches('input[type=url],[data-paste-helper]'))) return;
     const wrap = document.createElement('span'); wrap.className = 'clipboard-field';
     control.parentNode.insertBefore(wrap, control); wrap.appendChild(control);
     const actions = document.createElement('span'); actions.className = 'clipboard-field-actions';
@@ -397,12 +446,7 @@
   });
 
   // A single unobtrusive Copy button follows readable text on hover, so copy is available across the UI without littering every card.
-  const selector = [
-    '.content h1','.content h2','.content h3','.content p','.content code',
-    '.content .file-title','.content .dashboard-row b',
-    '.content .stage-display-title','.content .stage-display-description','.content .task-display-content',
-    '.content .note-card h3','.content .note-card p','.content .project-card h3','.content .project-card p'
-  ].join(',');
+  const selector = '.content code,.content .inline-resource-link';
   const float = document.createElement('button');
   float.type = 'button';
   float.className = 'copy-hover-button';
@@ -412,6 +456,8 @@
   let hideTimer = null;
 
   const showFor = el => {
+    // v1.6.7 — the hover copy button is mouse-only; skip it entirely on touch devices.
+    if (window.matchMedia && matchMedia('(hover: none)').matches) return;
     if (!el || el.closest('form,button,.copy-pair,.clipboard-field')) return;
     const text = (el.innerText || el.textContent || '').trim();
     if (!text) return;
@@ -612,6 +658,7 @@
   const today=()=>{const d=new Date();return g2j(d.getFullYear(),d.getMonth()+1,d.getDate())};
   let active=null;
   const close=()=>{if(active){active.remove();active=null}};
+  window.initJalaliInputs=()=>{
   document.querySelectorAll('[data-jalali-date]').forEach(input=>{
     if(input.dataset.pickerReady)return;input.dataset.pickerReady='1';
     const btn=document.createElement('button');btn.type='button';btn.className='date-picker-btn';btn.textContent='▦';btn.title='انتخاب تاریخ شمسی';input.insertAdjacentElement('afterend',btn);
@@ -623,6 +670,7 @@
     };
     btn.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();open()}); input.addEventListener('focus',()=>{});
   });
+  };window.initJalaliInputs();
   document.addEventListener('click',e=>{if(active&&!e.target.closest('.jalali-popover')&&!e.target.closest('.date-picker-btn'))close()});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
 })();
@@ -665,7 +713,7 @@
       refresh();
       if ((mode.value === 'template' || mode.value === 'checklist') && (!hidden.value || hidden.value === '0')) {
         e.preventDefault();
-        alert(mode.value === 'template' ? 'یک قالب انتخاب کن.' : 'یک چک‌لیست انتخاب کن.');
+        toast(mode.value === 'template' ? 'یک قالب انتخاب کن.' : 'یک چک‌لیست انتخاب کن.', 'info');
       }
     });
     refresh();
@@ -711,7 +759,7 @@
 })();
 
 // v1.2.34 — robust Android/WebView media file selection.
-(() => {
+window.initMediaUploads=()=>{
   const extForMime = mime => ({
     'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp','image/tiff':'tiff','image/svg+xml':'svg',
     'audio/mpeg':'mp3','audio/wav':'wav','audio/x-wav':'wav','audio/mp4':'m4a','audio/aac':'aac','audio/ogg':'ogg','audio/flac':'flac','audio/opus':'opus',
@@ -725,7 +773,7 @@
     return `media-${Date.now()}.${ext}`;
   };
 
-  document.querySelectorAll('form').forEach(form => {
+  document.querySelectorAll('form').forEach(form => {if(form.dataset.mediaUploadReady)return;form.dataset.mediaUploadReady='1';
     if (form.querySelector('input[name="action"]')?.value !== 'upload_entity_media') return;
     const input = form.querySelector('input[type="file"][name="media_file"]');
     if (!input) return;
@@ -761,30 +809,31 @@
       const old=button?.textContent||''; if(button){button.disabled=true;button.textContent='در حال آپلود…';}
       try{
         const fd=new FormData(form); fd.set('media_file',file,safeUploadName(file));
-        const res=await fetch(window.location.href,{method:'POST',body:fd,credentials:'same-origin'});
-        if(!res.ok) throw new Error(`HTTP ${res.status}`);
+        const res=await fetch(window.location.href,{method:'POST',body:fd,credentials:'same-origin',redirect:'manual'});
+        if(res.type!=='opaqueredirect' && !(res.status>=300&&res.status<400) && !res.ok) throw new Error(`HTTP ${res.status}`);
         window.location.reload();
       }catch(err){
         form.dataset.mediaUploading='0'; if(button){button.disabled=false;button.textContent=old;}
-        alert('آپلود رسانه انجام نشد. دوباره تلاش کن.');
+        toast('آپلود رسانه انجام نشد. دوباره تلاش کن.', 'error');
       }
     });
   });
-})();
+};
+window.initMediaUploads();
 
 // v1.3.0 — reusable in-browser voice recorder for entity media managers.
-(() => {
+window.initVoiceRecorders=()=>{
   const fa = value => String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
   const supportedMime = () => {
     if (!window.MediaRecorder) return '';
     const candidates = ['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4','audio/webm'];
     return candidates.find(x => !MediaRecorder.isTypeSupported || MediaRecorder.isTypeSupported(x)) || '';
   };
-  document.querySelectorAll('[data-voice-recorder]').forEach(box => {
+  document.querySelectorAll('[data-voice-recorder]').forEach(box => {if(box.dataset.voiceReady)return;box.dataset.voiceReady='1';
     const manager = box.closest('.entity-media-manager');
     const uploadForm = manager?.querySelector('form input[name="action"][value="upload_entity_media"]')?.closest('form');
     const startBtn=box.querySelector('[data-voice-start]'), stopBtn=box.querySelector('[data-voice-stop]'), saveBtn=box.querySelector('[data-voice-save]');
-    const preview=box.querySelector('[data-voice-preview]'), status=box.querySelector('[data-voice-status]'), timerEl=box.querySelector('[data-voice-time]'), caption=box.querySelector('[data-voice-caption]');
+    const preview=box.querySelector('[data-voice-preview]'), status=box.querySelector('[data-voice-status]'), timerEl=box.querySelector('[data-voice-time]'), caption=box.querySelector('[data-voice-caption]'), transcript=box.querySelector('[data-voice-transcript]'), dictate=box.querySelector('[data-voice-dictate]');
     if (!uploadForm || !startBtn || !stopBtn || !saveBtn) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       startBtn.disabled=true; status.textContent='ضبط مستقیم در این مرورگر پشتیبانی نمی‌شود؛ می‌توانی فایل صوتی را آپلود کنی.'; return;
@@ -818,13 +867,218 @@
         const fd=new FormData(uploadForm); fd.delete('media_file');
         const type=(blob.type||'audio/webm').split(';')[0];
         const ext=type.includes('ogg')?'ogg':type.includes('mp4')?'m4a':'webm';
-        fd.set('caption',String(caption?.value||'')); fd.set('display_mode','inline');
+        fd.set('caption',String(caption?.value||'')); fd.set('transcript',String(transcript?.value||'')); fd.set('display_mode','inline');
         fd.append('media_file',blob,`voice-${new Date().toISOString().replace(/[:.]/g,'-')}.${ext}`);
-        const res=await fetch(window.location.href,{method:'POST',body:fd,credentials:'same-origin'});
-        if(!res.ok)throw new Error(`HTTP ${res.status}`); window.location.reload();
+        const res=await fetch(window.location.href,{method:'POST',body:fd,credentials:'same-origin',redirect:'manual'});
+        if(res.type!=='opaqueredirect' && !(res.status>=300&&res.status<400) && !res.ok)throw new Error(`HTTP ${res.status}`); window.location.reload();
       } catch (err) { saveBtn.disabled=false; startBtn.disabled=false; status.textContent='ذخیره ویس ناموفق بود؛ دوباره تلاش کن.'; }
     });
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(dictate){if(!SR){dictate.disabled=true;dictate.title='تبدیل گفتار به متن در این مرورگر پشتیبانی نمی‌شود.';}else{dictate.addEventListener('click',()=>{const rec=new SR();rec.lang=document.documentElement.lang==='fa'?'fa-IR':'fa-IR';rec.interimResults=true;let final='';dictate.disabled=true;dictate.textContent='در حال شنیدن…';rec.onresult=e=>{let inter='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)final+=t+' ';else inter+=t;}if(transcript)transcript.value=(transcript.value?transcript.value+' ':'')+final+inter;final='';};rec.onerror=()=>{};rec.onend=()=>{dictate.disabled=false;dictate.innerHTML='<svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg> تبدیل گفتار به متن';};rec.start();});}}
     window.addEventListener('beforeunload',()=>{cleanupStream();if(objectUrl)URL.revokeObjectURL(objectUrl);},{once:true});
   });
-})();
+};
+window.initVoiceRecorders();
 document.querySelectorAll('[data-bulk-select-all]').forEach(master=>master.addEventListener('change',()=>{const form=master.closest('form');if(!form)return;form.querySelectorAll('input[name="ids[]"]').forEach(cb=>cb.checked=master.checked);}));
+
+
+// v1.4.2 — fast completion toggles. Avoid full document POST/redirect for the
+// most frequent actions while preserving the ordinary form as a no-JS fallback.
+(()=>{
+  const map={
+    toggle_checklist_item:['checklist_item','item_id'],
+    toggle_project_stage:['project_stage','stage_id'],
+    toggle_project_template_item:['project_template_item','item_id'],
+    toggle_project_checklist_item:['project_checklist_item','item_id']
+  };
+  let completionQueue=Promise.resolve();
+  document.addEventListener('submit',async e=>{
+    const form=e.target;if(!(form instanceof HTMLFormElement))return;
+    const action=form.querySelector('input[name="action"]')?.value||'';
+    if(!map[action]||!window.fetch)return;
+    const [kind,idField]=map[action];const id=Number(form.querySelector(`[name="${idField}"]`)?.value||0);if(!id)return;
+    e.preventDefault();
+    if(form.dataset.saving==='1')return;
+    form.dataset.saving='1';
+    const btn=form.querySelector('button');if(btn)btn.disabled=true;const row=form.closest('.task-row,.stage-row,.template-stage,.stage-template-subitem');
+    const wasDone=!!row?.classList.contains('done');const next=!wasDone;
+    btn?.setAttribute('aria-busy','true');btn?.classList.add('is-saving');
+    if(row)row.classList.toggle('done',next);if(btn)btn.textContent=next?'✓':'';
+    const previous=completionQueue;let releaseCompletion;completionQueue=new Promise(resolve=>releaseCompletion=resolve);
+    await previous;
+    try{
+      const res=await fetch('action.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':window.CSRF||''},body:JSON.stringify({action:'quick_toggle',kind,id})});
+      const out=await res.json().catch(()=>({ok:false,error:'پاسخ نامعتبر از سرور'}));
+      if(!res.ok||!out.ok)throw new Error(out.error||'ذخیره نشد');
+      const done=!!out.done;if(row)row.classList.toggle('done',done);if(btn)btn.textContent=done?'✓':'';
+      if(out.project_state)window.updateProjectState?.(out.project_state);
+      if(out.checklist_state){const stateSeq=(window.__checklistStateSeq=(window.__checklistStateSeq||0)+1);window.updateChecklistState?.(out.checklist_state,stateSeq);}
+    }catch(err){
+      if(row)row.classList.toggle('done',wasDone);if(btn)btn.textContent=wasDone?'✓':'';
+      toast(err?.message||'ذخیره وضعیت انجام نشد.', 'error');
+    }finally{releaseCompletion();form.dataset.saving='0';if(btn)btn.disabled=false;btn?.removeAttribute('aria-busy');btn?.classList.remove('is-saving');}
+  },true);
+})();
+
+
+// v1.6.6 — edit the checklist title in its own row, with an ordinary POST fallback.
+window.initChecklistEditors=()=>{
+  window.updateChecklistState=(state,seq)=>{
+    // v1.6.7 — ignore stale toggle responses: only the latest request's state wins.
+    if(typeof seq==='number'){
+      const last=window.updateChecklistState._seq||0;
+      if(seq<last)return;
+      window.updateChecklistState._seq=seq;
+    }
+    const set=(selector,text)=>document.querySelectorAll(selector).forEach(el=>el.textContent=text);
+    set('[data-checklist-summary]',state.summary);
+    set('[data-checklist-percent-label]',state.percent_label);
+    set('[data-checklist-completed]',state.completed_label);
+    document.querySelectorAll('[data-checklist-progress]').forEach(el=>el.style.width=`${state.percent}%`);
+    for(const item of state.items||[]){
+      const row=document.querySelector(`.task-row[data-id="${item.id}"]`);if(!row)continue;
+      if(typeof seq==='number'){
+        const rs=Number(row.dataset.stateSeq||0);
+        if(seq<rs)continue;
+        row.dataset.stateSeq=String(seq);
+      }
+      row.classList.toggle('done',item.done);
+      const button=row.querySelector('[data-item-toggle] button');
+      if(button){button.textContent=item.done?'✓':'';button.setAttribute('aria-pressed',String(item.done));}
+      const completed=row.querySelector('[data-item-completed]');if(completed)completed.textContent=item.completed_label;
+    }
+  };
+  const forms=[...document.querySelectorAll('[data-inline-checklist]')];
+  const dirty=form=>form.classList.contains('is-editing')&&[...form.querySelectorAll('input,textarea')].some(el=>el.value!==el.defaultValue);
+  const close=form=>{
+    form.classList.remove('is-editing');form.querySelector('[name="content"]').readOnly=true;
+    const details=form.querySelector('[data-inline-fields]');if(details)details.open=false;
+  };
+  forms.forEach(form=>{if(form.dataset.inlineReady)return;form.dataset.inlineReady='1';
+    const title=form.querySelector('[name="content"]'),status=form.querySelector('[data-inline-status]');
+    form.classList.add('is-ready');title.readOnly=true;
+    const open=()=>{if(form.dataset.saving==='1')return;form.classList.add('is-editing');title.readOnly=false;status.textContent='';title.focus();title.select();};
+    form.querySelector('[data-inline-start]').addEventListener('click',open);
+    title.addEventListener('click',()=>{if(title.readOnly)open();});
+    const cancel=()=>{if(form.dataset.saving==='1')return;form.reset();close(form);status.textContent='';form.querySelector('[data-inline-start]').focus();};
+    form.querySelector('[data-inline-cancel]').addEventListener('click',cancel);
+    form.addEventListener('keydown',e=>{
+      if(e.key!=='Escape'||!form.classList.contains('is-editing'))return;
+      // v1.6.7 — if the Jalali date picker is open, let its own document-level
+      // closer handle Escape instead of cancelling the whole edit.
+      if(document.querySelector('.jalali-popover'))return;
+      e.preventDefault();cancel();
+    });
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();if(form.dataset.saving==='1'||!form.reportValidity())return;
+      form.dataset.saving='1';form.setAttribute('aria-busy','true');status.textContent='در حال ذخیره…';
+      const payload=Object.fromEntries(new FormData(form));
+      const controls=[...form.querySelectorAll('button,input,textarea')];controls.forEach(el=>el.disabled=true);
+      try{
+        const res=await fetch('action.php',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':window.CSRF||''},body:JSON.stringify(payload)});
+        const out=await res.json().catch(()=>({ok:false,error:'پاسخ سرور معتبر نیست.'}));
+        // v1.6.7 — on 409 the server returns the fresh revision: adopt it so a
+        // retry doesn't deadlock, but still surface the conflict warning.
+        if(res.status===409){status.textContent='این مورد جای دیگری تغییر کرده است. متن خودت را کپی کن و صفحه را تازه‌سازی کن؛ ذخیره دوباره روی نسخه جدید بازنویسی نمی‌شود.';}
+        if(!res.ok||!out.ok)throw new Error(out.error||'ذخیره نشد.');
+        const item=out.item;title.value=item.content;
+        form.querySelector('[name="description"]').value=item.description;
+        form.querySelector('[name="link_url"]').value=item.link_url;
+        // v1.6.7 — refresh reminder inputs from normalized server values when provided.
+        if(item.reminder_date!=null){const rd=form.querySelector('[name="reminder_date"]');if(rd)rd.value=item.reminder_date;}
+        if(item.reminder_time!=null){const rt=form.querySelector('[name="reminder_time"]');if(rt)rt.value=item.reminder_time;}
+        form.querySelector('[name="expected_revision"]').value=item.revision;
+        form.querySelectorAll('input,textarea').forEach(el=>el.defaultValue=el.value);
+        const row=form.closest('.task-row'),description=row.querySelector('[data-item-description]'),link=row.querySelector('[data-item-link]'),reminder=row.querySelector('[data-item-reminder]');
+        description.textContent=item.description;description.hidden=!item.description;
+        link.textContent=`↗ ${item.link_url}`;link.setAttribute('href',item.link_url);link.hidden=!item.link_url;
+        reminder.textContent=`یادآوری ${item.reminder_label}`;reminder.hidden=!item.reminder_label;
+        form.querySelector('[data-copy-value]').dataset.copyValue=item.content;
+        close(form);status.textContent='ذخیره شد.';
+      }catch(err){status.textContent=err.message||'ذخیره نشد؛ دوباره تلاش کن.';}
+      finally{controls.forEach(el=>el.disabled=false);form.dataset.saving='0';form.removeAttribute('aria-busy');}
+    });
+  });
+  window.addEventListener('beforeunload',e=>{if(forms.some(dirty)){e.preventDefault();e.returnValue='';}});
+};
+window.initChecklistEditors();
+
+// v1.6.7 — global command palette: keyboard navigation, grouping, recents.
+(()=>{
+  const palette=document.querySelector('[data-command-palette]');
+  const input=palette?.querySelector('[data-command-input]');
+  const box=palette?.querySelector('.command-results');
+  const openPalette=()=>{if(!palette)return;if(input)input.value='';render();palette.hidden=false;setTimeout(()=>input?.focus(),0)};
+  const closePalette=()=>{if(palette)palette.hidden=true};
+  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();palette?.hidden?openPalette():closePalette();}if(e.key==='Escape')closePalette();});
+  palette?.addEventListener('click',e=>{if(e.target===palette)closePalette();});
+  if(!palette||!input||!box)return;
+  const GROUP_ORDER=['رفتن','ساختن','اقدام'];
+  const RECENT_KEY='mininote-command-recents';
+  const getRecents=()=>{try{const r=JSON.parse(localStorage.getItem(RECENT_KEY)||'[]');return Array.isArray(r)?r:[]}catch(e){return[]}};
+  const saveRecent=href=>{try{localStorage.setItem(RECENT_KEY,JSON.stringify([href,...getRecents().filter(h=>h!==href)].slice(0,5)))}catch(e){}};
+  const items=[...box.querySelectorAll('a')].map(a=>({el:a,href:a.getAttribute('href')||'',label:(a.textContent||'').trim(),group:a.dataset.commandGroup||'رفتن'}));
+  let visible=[],activeIdx=-1;
+  const addGroupLabel=g=>{const h=document.createElement('div');h.className='command-group-label';h.textContent=g;box.appendChild(h);};
+  const addItem=i=>{
+    const a=i.el.cloneNode(true);
+    a.setAttribute('role','option');a.tabIndex=-1;
+    box.appendChild(a);
+    visible.push({a,href:i.href});
+  };
+  const setActive=i=>{
+    if(!visible.length){activeIdx=-1;return;}
+    activeIdx=(i+visible.length)%visible.length;
+    visible.forEach((v,j)=>{v.a.classList.toggle('is-active',j===activeIdx);v.a.setAttribute('aria-selected',j===activeIdx?'true':'false');});
+    visible[activeIdx].a.scrollIntoView({block:'nearest'});
+  };
+  const activate=i=>{
+    const v=visible[i];if(!v)return;
+    saveRecent(v.href);closePalette();
+    location.href=v.href;
+  };
+  const render=()=>{
+    const q=input.value.trim().toLowerCase();
+    box.innerHTML='';visible=[];
+    if(!q){
+      const recents=getRecents().map(h=>items.find(i=>i.href===h)).filter(Boolean);
+      if(recents.length){addGroupLabel('اخیر');recents.forEach(addItem);}
+    }
+    const matched=items.filter(i=>!q||i.label.toLowerCase().includes(q));
+    const byGroup={};
+    matched.forEach(i=>{(byGroup[i.group]=byGroup[i.group]||[]).push(i);});
+    const shown=new Set(visible.map(v=>v.href));
+    GROUP_ORDER.concat(Object.keys(byGroup).filter(g=>!GROUP_ORDER.includes(g))).forEach(g=>{
+      const fresh=(byGroup[g]||[]).filter(i=>!shown.has(i.href));
+      if(!fresh.length)return;
+      addGroupLabel(g);fresh.forEach(i=>{addItem(i);shown.add(i.href);});
+    });
+    setActive(0);
+  };
+  input.addEventListener('input',render);
+  input.addEventListener('keydown',e=>{
+    if(e.key==='ArrowDown'){e.preventDefault();setActive(activeIdx+1);}
+    else if(e.key==='ArrowUp'){e.preventDefault();setActive(activeIdx-1);}
+    else if(e.key==='Enter'&&activeIdx>=0){e.preventDefault();activate(activeIdx);}
+  });
+  box.addEventListener('click',e=>{
+    const a=e.target.closest('a');if(!a)return;
+    const idx=visible.findIndex(v=>v.a===a);
+    if(idx>=0){e.preventDefault();activate(idx);}
+  });
+
+  const modal=document.querySelector('[data-global-voice-modal]');
+  const open=document.querySelector('[data-global-voice-open]'),close=document.querySelector('[data-global-voice-close]');
+  const start=modal?.querySelector('[data-global-voice-start]'),stop=modal?.querySelector('[data-global-voice-stop]'),save=modal?.querySelector('[data-global-voice-save]');
+  const preview=modal?.querySelector('[data-global-voice-preview]'),status=modal?.querySelector('[data-global-voice-status]'),time=modal?.querySelector('[data-global-voice-time]');
+  const title=modal?.querySelector('[data-global-voice-title]'),trans=modal?.querySelector('[data-global-voice-transcript]'),target=modal?.querySelector('[data-global-voice-target]');
+  let recorder,stream,chunks=[],blob,timer,started=0,recognizer;
+  const fa=v=>String(v).replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[+d]);
+  const cleanup=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;if(timer)clearInterval(timer);timer=null;try{recognizer?.stop()}catch(e){}try{if(preview&&preview.src&&preview.src.startsWith('blob:')){URL.revokeObjectURL(preview.src);preview.removeAttribute('src');}}catch(e){}};
+  open?.addEventListener('click',()=>{modal.hidden=false;});close?.addEventListener('click',()=>{cleanup();modal.hidden=true;});modal?.addEventListener('click',e=>{if(e.target===modal){cleanup();modal.hidden=true;}});
+  start?.addEventListener('click',async()=>{try{stream=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];blob=null;recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>{cleanup();blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});preview.src=URL.createObjectURL(blob);preview.hidden=false;save.disabled=!blob.size;start.disabled=false;stop.disabled=true;status.textContent='آماده ذخیره در صندوق ورودی.';};recorder.start(400);started=Date.now();start.disabled=true;stop.disabled=false;save.disabled=true;timer=setInterval(()=>{const sec=Math.floor((Date.now()-started)/1000);time.textContent=fa(`${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`)},1000);status.textContent='در حال ضبط…';
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(SR){recognizer=new SR();recognizer.lang='fa-IR';recognizer.continuous=true;recognizer.interimResults=false;recognizer.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal)trans.value+=(trans.value?' ':'')+e.results[i][0].transcript};try{recognizer.start()}catch(e){}}
+  }catch(e){status.textContent='دسترسی میکروفون داده نشد یا مرورگر ضبط را پشتیبانی نمی‌کند.';}});
+  stop?.addEventListener('click',()=>{if(recorder?.state!=='inactive')recorder.stop();});
+  save?.addEventListener('click',async()=>{if(!blob)return;save.disabled=true;status.textContent='در حال ذخیره…';const fd=new FormData();fd.set('csrf',window.CSRF||'');fd.set('action','save_quick_voice');fd.set('title',title.value||'');fd.set('transcript',trans.value||'');fd.set('target_mode',target?.value||'inbox');fd.set('target_page',modal?.dataset.contextPage||'');fd.set('target_id',modal?.dataset.contextId||'0');const type=(blob.type||'audio/webm').split(';')[0],ext=type.includes('ogg')?'ogg':type.includes('mp4')?'m4a':'webm';fd.append('media_file',blob,`quick-voice-${Date.now()}.${ext}`);try{const r=await fetch(window.location.href,{method:'POST',body:fd,credentials:'same-origin'});const out=await r.json();if(!r.ok||!out.ok)throw new Error(out.error||'ذخیره نشد');status.textContent='✓ ویس ذخیره شد.';setTimeout(()=>{modal.hidden=true;if(out.redirect)location.href=out.redirect;else if((target?.value||'')==='inbox')location.href='index.php?page=inbox';else location.reload();},450);}catch(e){save.disabled=false;status.textContent=e.message||'ذخیره نشد.';}});
+})();

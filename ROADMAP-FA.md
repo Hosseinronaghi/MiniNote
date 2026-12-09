@@ -1,34 +1,34 @@
-# وضعیت تکمیل MiniNote PHP Workspace — 1.4.0
+# وضعیت و نقشه راه MiniNote — پس از 1.6.2
 
-## فاز ۱ — تثبیت و هسته مشترک
-- [x] مرتب‌سازی موبایل مشترک پروژه، قالب و چک‌لیست.
-- [x] ساختار درختی چندسطحی.
-- [x] Sync زنده قالب و چک‌لیست + قطع/اتصال دوباره.
-- [x] Media permission مشترک Owner/Public/Share.
-- [x] Voice/Audio و ضبط مستقیم مرورگر با Files مرکزی.
-- [ ] تست نهایی روی دستگاه‌های واقعی Android/iOS و هاست مقصد.
+## تکمیل‌شده
 
-## فاز ۲ — تجربه روزانه
-- [ ] Inbox
-- [ ] Today View توسعه‌یافته
-- [ ] Activity Timeline کامل UI
-- [ ] Command Palette
-- [ ] Voice-to-Text
+- [x] پروژه و مرحله چندسطحی، وزن پیشرفت و وابستگی بدون چرخه
+- [x] قالب/چک‌لیست تو‌در‌تو با Sync و Snapshot مستقل
+- [x] یادداشت Rich Text محدود، Backlink و رسانه/ویس مشترک
+- [x] Inbox، تقویم، Activity، Command Palette و Share Target
+- [x] مدیریت چندکاربره، نقش‌ها، Module Registry و بخش سفارشی
+- [x] Public Listing، Share رمزدار/منقضی‌شونده و Feedback
+- [x] Trash/Restore تراکنشی، Version History و Bulk Actions
+- [x] Backup، Updater، Rollback، Plugin Manager و CLI نگهداری
+- [x] فضای خصوصی خارج Web Root، لاگ امن و Rate Limit پایدار
+- [x] PWA بدون Cache داده خصوصی و بسته پاک برای انتشار
 
-## فاز ۳ — مدیریت حرفه‌ای
-- [x] Trash / Restore برای موجودیت‌های اصلی با Snapshot.
-- [x] Version History برای یادداشت، پروژه، چک‌لیست، قالب و پیوند.
-- [x] Backup امن دیتابیس + فایل‌های خصوصی و Restore مستند/کنترل‌شده.
-- [x] Bulk Actions برای آرشیو/سطل زباله.
-- [x] Dependencies بین مراحل پروژه.
-- [x] Progress Engine وزن‌دار با Weight قابل تنظیم برای مرحله.
+## اولویت‌های پیشنهادی 1.7
 
-## فاز ۴ — انتشار پایدار
-- [x] Security Review و hardening هدرها/Storage.
-- [x] Diagnostics / System Health.
-- [x] PWA shell امن بدون Cache کردن داده خصوصی.
-- [x] Installer اولیه + Migration/Updater خودکار schema در اولین اجرا.
-- [x] README / UPGRADE / SECURITY / Release checklist / GitHub hygiene.
-- [x] بسته بدون دیتابیس، Backup، Secret یا داده شخصی.
+- [ ] شکستن `index.php` و کنترلر POST به سرویس/Rendererهای دامنه‌ای کوچک‌تر، همراه با تست واحد
+- [ ] مجموعه تست یکپارچه با SQLite موقت برای مالکیت چندکاربره، Public/Share و Trash/Restore
+- [ ] تست مرورگر خودکار برای موبایل، ضبط صوت، Upload قطعه‌ای و PWA
+- [ ] صف Job/Cron با Lock برای Link Health، پاک‌سازی Chunk و Backup دوره‌ای
+- [ ] سیاست نگهداری Backup/Log و نمایش مصرف Disk در پنل مدیر
+- [ ] خودمیزبانی Vazirmatn برای حذف درخواست شخص ثالث و تکمیل آفلاین
+- [ ] آیکن‌های PNG با اندازه‌های استاندارد برای سازگاری نصب PWA در مرورگرهای بیشتر
+- [ ] امضای رمزنگاری‌شده Release/Plugin یا Allow-list ناشر، علاوه بر بررسی ساختار ZIP
+- [ ] Export/Import کاربرمحور برای جابه‌جایی داده بدون Backup سراسری
 
-> فاز ۲ عمداً از انتشار 1.4.0 جدا مانده است. نسخه 1.4.0 روی مدیریت حرفه‌ای، امنیت و انتشار پایدار تمرکز دارد.
+## پیش از اعلام Stable عمومی
+
+- [ ] تست Upgrade با کپی ناشناس‌شده از دیتابیس‌های 1.4، 1.5 و 1.6
+- [ ] تست واقعی Apache و Nginx، PHP 8.0/8.2/8.4 و Android/iOS
+- [ ] تست بازیابی کامل Backup روی یک نصب خالی
+- [ ] انتخاب مجوز و افزودن فایل واقعی `LICENSE`
+- [ ] فعال‌کردن Private Vulnerability Reporting و CI اجباری برای Release

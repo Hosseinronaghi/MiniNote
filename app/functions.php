@@ -23,7 +23,7 @@ function url(string $page = 'dashboard', array $params = []): string
     return 'index.php?' . http_build_query($query);
 }
 
-function redirect(string $to): never
+function redirect(string $to): void
 {
     header('Location: ' . $to);
     exit;
@@ -44,8 +44,8 @@ function csrf_field(): string
 
 function verify_csrf(): void
 {
-    $token = $_POST['csrf'] ?? '';
-    if (!$token || !hash_equals($_SESSION['csrf'] ?? '', $token)) {
+    $token = $_POST['csrf'] ?? ($_POST['csrf_token'] ?? '');
+    if (!is_string($token)||$token==='' || !hash_equals($_SESSION['csrf'] ?? '', $token)) {
         http_response_code(419);
         exit('درخواست نامعتبر است. صفحه را تازه‌سازی کنید.');
     }
@@ -63,7 +63,7 @@ function take_flash(): ?array
     return $flash;
 }
 
-function request_int(string $key): int { return max(0, (int)($_REQUEST[$key] ?? 0)); }
+function request_int(string $key): int { return max(0, (int)($_GET[$key] ?? 0)); }
 
 function owned_row(PDO $db, string $table, int $id, int $userId): ?array
 {
@@ -91,12 +91,17 @@ function checklist_item_tree_rows(array $rows): array
     return project_stage_tree_rows($rows);
 }
 
-function recalc_checklist_item_completion(PDO $db, int $itemId, bool $bubble = true): void
+function recalc_checklist_item_completion(PDO $db, int $itemId, bool $bubble = true, int $expectedChecklistId = 0, array $visited = []): void
 {
+    if ($itemId <= 0 || isset($visited[$itemId])) return;
+    $visited[$itemId] = true;
     $q=$db->prepare('SELECT id,checklist_id,parent_item_id,is_done FROM checklist_items WHERE id=?');
     $q->execute([$itemId]); $item=$q->fetch(); if(!$item) return;
-    $c=$db->prepare('SELECT COUNT(*) total,SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done FROM checklist_items WHERE parent_item_id=?');
-    $c->execute([$itemId]); $r=$c->fetch() ?: [];
+    $checklistId=(int)$item['checklist_id'];
+    if($expectedChecklistId>0 && $checklistId!==$expectedChecklistId) return;
+    if($expectedChecklistId<=0) $expectedChecklistId=$checklistId;
+    $c=$db->prepare('SELECT COUNT(*) total,SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done FROM checklist_items WHERE parent_item_id=? AND checklist_id=?');
+    $c->execute([$itemId,$checklistId]); $r=$c->fetch() ?: [];
     $total=(int)($r['total']??0);
     if($total>0){
         $done=((int)($r['done']??0)===$total);
@@ -105,11 +110,12 @@ function recalc_checklist_item_completion(PDO $db, int $itemId, bool $bubble = t
         }
     }
     $parent=(int)($item['parent_item_id']??0);
-    if($bubble && $parent>0) recalc_checklist_item_completion($db,$parent,true);
+    if($bubble && $parent>0) recalc_checklist_item_completion($db,$parent,true,$expectedChecklistId,$visited);
 }
 
 function project_progress(PDO $db, int $projectId): array
 {
+    if(function_exists("project_completion_metrics")){$m=project_completion_metrics($db,$projectId);return [$m["done"],$m["total"],$m["percent"]];}
     $stmt = $db->prepare('SELECT COUNT(*) total, SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done, SUM(CASE WHEN weight>0 THEN weight ELSE 1 END) total_weight, SUM(CASE WHEN is_done=1 THEN CASE WHEN weight>0 THEN weight ELSE 1 END ELSE 0 END) done_weight FROM project_stages WHERE project_id=?');
     $stmt->execute([$projectId]);
     $row = $stmt->fetch() ?: [];
@@ -159,11 +165,23 @@ function normalize_http_url(?string $value): string
 {
     $value = trim((string)$value);
     if ($value === '') return '';
+    if (preg_match('/[\x00-\x1F\x7F]/', $value)) return '';
     if (preg_match('~^[a-z][a-z0-9+.-]*:~i', $value) && !preg_match('~^https?://~i', $value)) return '';
     if (!preg_match('~^https?://~i', $value)) $value = 'https://' . $value;
     $parts = parse_url($value);
     if (!$parts || !in_array(strtolower($parts['scheme'] ?? ''), ['http','https'], true) || empty($parts['host'])) return '';
+    if (isset($parts['user']) || isset($parts['pass'])) return '';
+    $host=(string)$parts['host'];
+    if (str_contains($host,'\\') || str_contains($host,'%') || preg_match('/[\s\/?#@]/u',$host) || text_len($host)>253) return '';
+    if (isset($parts['port']) && ((int)$parts['port']<1 || (int)$parts['port']>65535)) return '';
     return $value;
+}
+
+function external_url_link_html(?string $value,string $label=''): string
+{
+    $original=(string)$value;$safe=normalize_http_url($original);$text=$label!==''?$label:($safe!==''?$safe:$original);
+    if($safe==='')return e($text);
+    return '<a href="'.e($safe).'" target="_blank" rel="noopener noreferrer">'.e($text).'</a>';
 }
 
 
@@ -251,6 +269,15 @@ function effective_project_upload_limit_bytes(array $config): int
     return $limits ? min($limits) : $app;
 }
 
+function effective_library_upload_limit_bytes(array $config): int
+{
+    $app=max(1,(int)($config['max_library_file_mb']??100))*1024*1024;
+    $upload=ini_size_to_bytes(ini_get('upload_max_filesize'));$post=ini_size_to_bytes(ini_get('post_max_size'));
+    if($post!==PHP_INT_MAX&&$post>1024*1024)$post-=512*1024;
+    $limits=array_filter([$app,$upload,$post],static fn($v)=>$v>0);
+    return $limits?min($limits):$app;
+}
+
 function upload_error_message(int $code): string
 {
     return match ($code) {
@@ -295,7 +322,8 @@ function safe_filename(string $name): string
 {
     $name = basename(str_replace('\\', '/', $name));
     $name = preg_replace('/[\x00-\x1F\x7F]+/u', '', $name) ?? 'file';
-    return trim($name) !== '' ? trim($name) : 'file';
+    $name=text_substr(trim($name),0,180);
+    return $name !== '' ? $name : 'file';
 }
 
 
@@ -396,6 +424,21 @@ function ensure_upload_dir(array $config): string
     return rtrim($path, '/\\');
 }
 
+function managed_upload_path(array $config, string $storedName, bool $requireExisting = true): ?string
+{
+    // Database values are not treated as paths. This also contains damage from
+    // a malformed legacy/imported database instead of allowing path traversal.
+    if ($storedName === '' || str_contains($storedName, '/') || str_contains($storedName, '\\') ||
+        str_starts_with($storedName, '.') || preg_match('/[\x00-\x1F\x7F]/', $storedName)) return null;
+    $root = realpath(ensure_upload_dir($config));
+    if ($root === false) return null;
+    $candidate = $root . DIRECTORY_SEPARATOR . $storedName;
+    if (!file_exists($candidate)) return $requireExisting ? null : $candidate;
+    if (is_link($candidate) || !is_file($candidate)) return null;
+    $real = realpath($candidate);
+    return $real !== false && storage_path_inside($real, $root) ? $real : null;
+}
+
 // v1.2.9 — Jalali dates, rich-note sanitation, checklist completion and public sharing.
 function gregorian_to_jalali(int $gy, int $gm, int $gd): array
 {
@@ -452,6 +495,14 @@ function jalali_date_only(?string $date): string
     return sprintf('%04d/%02d/%02d',$jy,$jm,$jd);
 }
 
+function jalali_is_leap_year(int $year): bool
+{
+    [$gy1,$gm1,$gd1]=jalali_to_gregorian($year,1,1);
+    [$gy2,$gm2,$gd2]=jalali_to_gregorian($year+1,1,1);
+    $start=gmmktime(0,0,0,$gm1,$gd1,$gy1);$next=gmmktime(0,0,0,$gm2,$gd2,$gy2);
+    return $start!==false&&$next!==false&&($next-$start)===366*86400;
+}
+
 function normalize_jalali_or_gregorian_date(string $value): string
 {
     $value = strtr($value, ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9','٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
@@ -460,7 +511,9 @@ function normalize_jalali_or_gregorian_date(string $value): string
     if (!preg_match('~^(\d{4})/(\d{1,2})/(\d{1,2})$~', $value, $m)) return '';
     $y=(int)$m[1]; $mo=(int)$m[2]; $d=(int)$m[3];
     if ($y >= 1700) return checkdate($mo,$d,$y) ? sprintf('%04d-%02d-%02d',$y,$mo,$d) : '';
-    if ($y < 1200 || $mo < 1 || $mo > 12 || $d < 1 || $d > ($mo <= 6 ? 31 : ($mo <= 11 ? 30 : 30))) return '';
+    if ($y < 1200 || $mo < 1 || $mo > 12 || $d < 1) return '';
+    $maxDay=$mo<=6?31:($mo<=11?30:(jalali_is_leap_year($y)?30:29));
+    if ($d > $maxDay) return '';
     [$gy,$gm,$gd] = jalali_to_gregorian($y,$mo,$d);
     return checkdate($gm,$gd,$gy) ? sprintf('%04d-%02d-%02d',$gy,$gm,$gd) : '';
 }
@@ -473,13 +526,27 @@ function sanitize_note_html(string $html): string
     $html = strip_tags($html, '<p><br><strong><b><em><i><u><h2><h3><ul><ol><li><blockquote><a>');
     // Strip all attributes from normal formatting tags.
     $html = preg_replace('~<(p|br|strong|b|em|i|u|h2|h3|ul|ol|li|blockquote)\\b[^>]*>~i', '<$1>', $html) ?? $html;
-    // Keep only a normalized HTTP(S) href on links.
-    $html = preg_replace_callback('~<a\\b[^>]*href\\s*=\\s*(["\\\'])(.*?)\\1[^>]*>~is', static function(array $m): string {
-        $href = normalize_http_url(html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    // Rebuild every opening anchor. This also handles unquoted href values and
+    // guarantees that event/style attributes can never survive sanitization.
+    $html = preg_replace_callback('~<a\\b([^>]*)>~is', static function(array $m): string {
+        $raw='';
+        if (preg_match('~\\bhref\\s*=\\s*(?:"([^"]*)"|\\\'([^\\\']*)\\\'|([^\\s"\\\'=<>`]+))~is',(string)$m[1],$hrefMatch)) {
+            $double=(string)($hrefMatch[1]??'');$single=(string)($hrefMatch[2]??'');$raw=$double!==''?$double:($single!==''?$single:(string)($hrefMatch[3]??''));
+        }
+        $href = normalize_http_url(html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         return $href !== '' ? '<a href="'.e($href).'" target="_blank" rel="noopener noreferrer">' : '<a>';
     }, $html) ?? $html;
-    $html = preg_replace('~<a\\b(?![^>]*href=)[^>]*>~i', '<a>', $html) ?? $html;
     return trim($html);
+}
+
+function safe_inline_mime(string $mime): bool
+{
+    $mime=strtolower(trim(explode(';',$mime,2)[0]));
+    return in_array($mime,[
+        'image/jpeg','image/png','image/gif','image/webp','image/avif','image/bmp',
+        'audio/mpeg','audio/ogg','audio/wav','audio/x-wav','audio/webm','audio/mp4','audio/aac','audio/flac','audio/x-m4a',
+        'video/mp4','video/webm','video/ogg','video/quicktime'
+    ],true);
 }
 
 function note_body_html(string $body): string
@@ -498,6 +565,7 @@ function note_plain_text(string $body): string
 
 function sync_checklist_completion(PDO $db, int $checklistId): void
 {
+    if(function_exists('favorites_complete_tasks'))favorites_complete_tasks($db,'checklist',$checklistId);
     $s=$db->prepare('SELECT COUNT(*) total, SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done FROM checklist_items WHERE checklist_id=?');
     $s->execute([$checklistId]); $r=$s->fetch() ?: [];
     $total=(int)($r['total']??0); $done=(int)($r['done']??0);
@@ -633,14 +701,31 @@ function sync_source_applications(PDO $db,string $kind,int $sourceOwnerId): void
 
 function sync_source_item_applications(PDO $db,string $kind,int $sourceItemId): void
 {
+    // v1.4.2 incremental path: updating/toggling one source item only updates its
+    // existing mirrors. Full reconcile remains reserved for add/delete/reorder/apply.
     $d=project_stage_sync_definition($kind);
-    $q=$db->prepare("SELECT {$d['source_owner_fk']} FROM {$d['source_table']} WHERE id=?");$q->execute([$sourceItemId]);
-    $ownerId=(int)$q->fetchColumn();if($ownerId>0)sync_source_applications($db,$kind,$ownerId);
+    $q=$db->prepare("SELECT id,{$d['source_owner_fk']} source_owner_id,{$d['source_parent_col']} parent_source_id,{$d['source_title_col']} title,description,link_url,position,is_done,completed_at FROM {$d['source_table']} WHERE id=?");
+    $q->execute([$sourceItemId]);$src=$q->fetch();if(!$src)return;
+    $ownerId=(int)$src['source_owner_id'];$parent=(int)($src['parent_source_id']??0)?:null;
+    $q=$db->prepare("SELECT id,stage_id FROM {$d['item_table']} WHERE {$d['source_id_col']}=? AND sync_enabled=1");$q->execute([$sourceItemId]);$mirrors=$q->fetchAll();
+    if(!$mirrors)return;
+    $up=$db->prepare("UPDATE {$d['item_table']} SET {$d['item_owner_col']}=?,{$d['item_parent_col']}=?,title=?,description=?,link_url=?,position=?,is_done=?,completed_at=?,updated_at=? WHERE id=? AND sync_enabled=1");
+    $stages=[];
+    foreach($mirrors as$m){$up->execute([$ownerId,$parent,$src['title'],$src['description']??'',$src['link_url']??'',(int)$src['position'],(int)$src['is_done'],$src['completed_at']??null,now(),(int)$m['id']]);$stages[(int)$m['stage_id']]=1;}
+    foreach(array_keys($stages) as$stageId)recalc_project_stage_completion($db,(int)$stageId);
+}
+
+function sync_source_item_chain_applications(PDO $db,string $kind,int $sourceItemId): void
+{
+    $d=project_stage_sync_definition($kind);$id=$sourceItemId;$seen=[];
+    $parentQ=$db->prepare("SELECT {$d['source_parent_col']} FROM {$d['source_table']} WHERE id=?");
+    while($id>0&&!isset($seen[$id])){$seen[$id]=1;sync_source_item_applications($db,$kind,$id);$parentQ->execute([$id]);$id=(int)$parentQ->fetchColumn();}
 }
 
 function ensure_project_stage_template_sync(PDO $db,int $stageId): void {reconcile_project_stage_source($db,$stageId,'template');}
 function sync_template_applications(PDO $db,int $templateId): void {sync_source_applications($db,'template',$templateId);}
 function sync_template_stage_to_project_items(PDO $db,int $templateStageId): void {sync_source_item_applications($db,'template',$templateStageId);}
+function sync_checklist_item_to_project_items(PDO $db,int $checklistItemId): void {sync_source_item_chain_applications($db,'checklist',$checklistItemId);}
 function sync_project_template_item_from_source(PDO $db,int $itemId): void {
     $q=$db->prepare('SELECT template_stage_id FROM project_stage_template_items WHERE id=? AND sync_enabled=1');$q->execute([$itemId]);$sid=(int)$q->fetchColumn();if($sid>0)sync_source_item_applications($db,'template',$sid);
 }
@@ -653,6 +738,8 @@ function snapshot_project_checklist_item(PDO $db,int $itemId): void {
 // v1.2.31 — unified attachments/media. Media access inherits the containing entity by default.
 function media_entity_owner(PDO $db,string $type,int $id,int $uid): bool {
     $map=[
+      'project'=>'SELECT id FROM projects WHERE id=? AND user_id=?',
+      'template'=>'SELECT id FROM workflow_templates WHERE id=? AND user_id=?',
       'project_stage'=>'SELECT ps.id FROM project_stages ps JOIN projects p ON p.id=ps.project_id WHERE ps.id=? AND p.user_id=?',
       'template_stage'=>'SELECT s.id FROM workflow_template_stages s JOIN workflow_templates t ON t.id=s.template_id WHERE s.id=? AND t.user_id=?',
       'checklist'=>'SELECT id FROM checklists WHERE id=? AND user_id=?',
@@ -664,6 +751,8 @@ function media_entity_owner(PDO $db,string $type,int $id,int $uid): bool {
     ]; if(!isset($map[$type]))return false;$q=$db->prepare($map[$type]);$q->execute([$id,$uid]);return (bool)$q->fetchColumn();
 }
 function media_entity_return(PDO $db,string $type,int $id): string {
+    if($type==='project')return url('project',['id'=>$id]);
+    if($type==='template')return url('template',['id'=>$id]);
     if($type==='project_stage'){$q=$db->prepare('SELECT project_id FROM project_stages WHERE id=?');$q->execute([$id]);return url('project',['id'=>(int)$q->fetchColumn()]);}
     if($type==='template_stage'){$q=$db->prepare('SELECT template_id FROM workflow_template_stages WHERE id=?');$q->execute([$id]);return url('template',['id'=>(int)$q->fetchColumn()]);}
     if($type==='checklist')return url('checklist',['id'=>$id]);
@@ -674,15 +763,53 @@ function media_entity_return(PDO $db,string $type,int $id): string {
     if($type==='project_supplement'){$q=$db->prepare('SELECT project_id FROM project_supplemental_notes WHERE id=?');$q->execute([$id]);return url('project',['id'=>(int)$q->fetchColumn()]);}
     return url('dashboard');
 }
-function entity_media_rows(PDO $db,string $type,int $id): array {$q=$db->prepare('SELECT em.*,uf.original_name,uf.file_ext,uf.mime_type,uf.file_size,uf.visibility,uf.share_token,uf.stored_name FROM entity_media_links em JOIN user_files uf ON uf.id=em.file_id WHERE em.entity_type=? AND em.entity_id=? ORDER BY em.position,em.id');$q->execute([$type,$id]);return $q->fetchAll();}
-function entity_media_kind(array $r): string {$mime=strtolower((string)($r['mime_type']??''));if(str_starts_with($mime,'image/'))return 'image';if(str_starts_with($mime,'audio/'))return 'audio';if(str_starts_with($mime,'video/'))return 'video';$c=file_category_from_ext((string)($r['file_ext']??''));return in_array($c,['image','audio','video'],true)?$c:'attachment';}
+function entity_media_prefetch(PDO $db,array $groups): void {
+    $key=spl_object_id($db);
+    foreach($groups as $type=>$ids){
+        $ids=array_values(array_unique(array_filter(array_map('intval',$ids))));
+        foreach($ids as $id)$GLOBALS['mininote_render_media'][$key][$type][$id]=[];
+        foreach(array_chunk($ids,400) as $chunk){
+            $marks=implode(',',array_fill(0,count($chunk),'?'));
+            $q=$db->prepare('SELECT em.*,uf.original_name,uf.file_ext,uf.mime_type,uf.file_size,uf.visibility,uf.share_token,uf.stored_name FROM entity_media_links em JOIN user_files uf ON uf.id=em.file_id WHERE em.entity_type=? AND em.entity_id IN ('.$marks.') ORDER BY em.position,em.id');
+            $q->execute([$type,...$chunk]);foreach($q as $r)$GLOBALS['mininote_render_media'][$key][$type][(int)$r['entity_id']][]=$r;
+        }
+    }
+}
+function entity_media_rows(PDO $db,string $type,int $id): array {if(isset($GLOBALS['mininote_render_media'][spl_object_id($db)][$type][$id]))return $GLOBALS['mininote_render_media'][spl_object_id($db)][$type][$id];$q=$db->prepare('SELECT em.*,uf.original_name,uf.file_ext,uf.mime_type,uf.file_size,uf.visibility,uf.share_token,uf.stored_name FROM entity_media_links em JOIN user_files uf ON uf.id=em.file_id WHERE em.entity_type=? AND em.entity_id=? ORDER BY em.position,em.id');$q->execute([$type,$id]);return $q->fetchAll();}
+function entity_media_kind(array $r): string {$mime=strtolower((string)($r['mime_type']??''));if(!safe_inline_mime($mime))return 'attachment';if(str_starts_with($mime,'image/'))return 'image';if(str_starts_with($mime,'audio/'))return 'audio';if(str_starts_with($mime,'video/'))return 'video';return 'attachment';}
 function media_link_token(array $r): string {return (string)($r['access_token']??'');}
 function media_signing_secret(): string {
-    static $secret=null;if($secret!==null)return $secret;
-    global $config;$dir=rtrim((string)($config['data_path']??''),'/\\').DIRECTORY_SEPARATOR.'secrets';$file=$dir.DIRECTORY_SEPARATOR.'media.key';
-    if(is_file($file)){$v=trim((string)@file_get_contents($file));if(strlen($v)>=32)return $secret=$v;}
-    if(!is_dir($dir))@mkdir($dir,0700,true);
-    $v=bin2hex(random_bytes(32));if(@file_put_contents($file,$v,LOCK_EX)!==false){@chmod($file,0600);return $secret=$v;}
+    static $secret = null;
+    if ($secret !== null) return $secret;
+    global $config;
+    $dir = rtrim((string)($config['data_path'] ?? ''), '/\\') . DIRECTORY_SEPARATOR . 'secrets';
+    $file = $dir . DIRECTORY_SEPARATOR . 'media.key';
+    if (!is_dir($dir)) @mkdir($dir, 0700, true);
+    if (is_link($file)) return $secret = '';
+
+    try { $value = bin2hex(random_bytes(32)); }
+    catch (Throwable $e) { return $secret = ''; }
+
+    $fh = @fopen($file, 'c+');
+    if (!is_resource($fh)) return $secret = '';
+    if (is_link($file) || !@flock($fh, LOCK_EX)) {
+        fclose($fh);
+        return $secret = '';
+    }
+
+    rewind($fh);
+    $existing = trim((string)stream_get_contents($fh));
+    if (strlen($existing) >= 32) {
+        $value = $existing;
+    } elseif (!ftruncate($fh, 0) || !rewind($fh) || fwrite($fh, $value) !== strlen($value) || !fflush($fh)) {
+        $value = '';
+    }
+    @flock($fh, LOCK_UN);
+    fclose($fh);
+    if ($value !== '') {
+        @chmod($file, 0600);
+        return $secret = $value;
+    }
     // No writable private data path: owner-ticket support is disabled; session auth still works.
     return $secret='';
 }
@@ -700,10 +827,10 @@ function media_stream_url(array $r,bool $share=false,string $shareToken=''): str
     $user=current_user();if($user&&$token!==''){$uid=(int)$user['id'];$exp=time()+900;$sig=media_owner_signature($token,$uid,$exp);if($sig!=='')$u.='&owner='.$uid.'&exp='.$exp.'&sig='.rawurlencode($sig);}
     return $u;
 }
-function render_media_cards_admin(PDO $db,string $type,int $id): string {$rows=entity_media_rows($db,$type,$id);if(!$rows)return '';$count=count($rows);$cols=$count===2?2:($count===3?3:0);$h='<div class="entity-media-grid'.($cols?' media-cols-'.$cols:'').'">';foreach($rows as$r){$k=entity_media_kind($r);$src=media_stream_url($r).'&inline=1';$down=media_stream_url($r);$h.='<article class="entity-media-card media-kind-'.e($k).'"><div class="entity-media-preview">';if($k==='image')$h.='<button type="button" class="media-lightbox-trigger" data-lightbox-src="'.e($src).'" data-lightbox-alt="'.e($r['original_name']).'" aria-label="نمایش بزرگ تصویر"><img loading="eager" decoding="async" src="'.e($src).'" alt="'.e($r['original_name']).'"></button>';elseif($k==='audio')$h.='<audio controls preload="metadata" src="'.e($src).'"></audio>';elseif($k==='video')$h.='<video controls preload="metadata" src="'.e($src).'"></video>';else $h.='<span class="file-icon large">'.e(managed_file_icon((string)$r['file_ext'])).'</span>';$h.='</div><div class="entity-media-meta"><b>'.e($r['original_name']).'</b><small>'.e(strtoupper((string)$r['file_ext'])).' · '.e(format_bytes((int)$r['file_size'])).'</small>'.(!empty($r['caption'])?'<p>'.e($r['caption']).'</p>':'').'<div class="entity-media-actions"><a class="btn mini ghost" href="'.e($down).'">⇩ فایل</a><form method="post">'.csrf_field().'<input type="hidden" name="action" value="detach_entity_media"><input type="hidden" name="media_id" value="'.(int)$r['id'].'"><button class="btn mini danger">حذف پیوست</button></form></div></div></article>';}$h.='</div>';return $h;}
-function render_entity_media_manager(PDO $db,int $uid,string $type,int $id,string $title='رسانه و فایل‌ها'): string {if(!media_entity_owner($db,$type,$id,$uid))return '';$q=$db->prepare('SELECT id,original_name FROM user_files WHERE user_id=? ORDER BY created_at DESC LIMIT 250');$q->execute([$uid]);$files=$q->fetchAll();$access='<label>دسترسی رسانه<select name="access_scope"><option value="inherit" selected>همراه با محتوا (پیشنهادی)</option><option value="private">فقط خصوصی</option><option value="share">فقط Share</option><option value="public">عمومی</option></select></label>';$h='<details class="entity-media-manager"><summary>◫ '.e($title).'</summary>'.render_media_cards_admin($db,$type,$id).'<div class="entity-media-add-grid"><form method="post" class="stack compact-stack">'.csrf_field().'<input type="hidden" name="action" value="attach_entity_media"><input type="hidden" name="entity_type" value="'.e($type).'"><input type="hidden" name="entity_id" value="'.$id.'"><label>انتخاب از فایل‌های من<select name="file_id" required><option value="">انتخاب فایل…</option>';foreach($files as$f)$h.='<option value="'.(int)$f['id'].'">'.e($f['original_name']).'</option>';$h.='</select></label><label>نمایش<select name="display_mode"><option value="auto">خودکار</option><option value="inline">داخل محتوا</option><option value="attachment">فقط پیوست</option></select></label>'.$access.'<label>کپشن<input name="caption"></label><button class="btn mini ghost">اتصال</button></form><form method="post" enctype="multipart/form-data" class="stack compact-stack">'.csrf_field().'<input type="hidden" name="action" value="upload_entity_media"><input type="hidden" name="entity_type" value="'.e($type).'"><input type="hidden" name="entity_id" value="'.$id.'"><label>آپلود جدید<input type="file" name="media_file" accept="image/*,audio/*,video/*,.pdf,.txt,.md,.zip,.rar,.7z,.docx,.xlsx,.pptx" required></label><label>نمایش<select name="display_mode"><option value="auto">خودکار</option><option value="inline">داخل محتوا</option><option value="attachment">فقط پیوست</option></select></label>'.$access.'<label>کپشن<input name="caption"></label><button class="btn mini primary">آپلود و اتصال</button></form><section class="voice-recorder" data-voice-recorder><div class="voice-recorder-head"><b>🎙 ضبط ویس</b><small>ضبط مستقیم با میکروفون؛ فایل در «فایل‌های من» ذخیره می‌شود.</small></div><div class="voice-recorder-controls"><button type="button" class="btn mini primary" data-voice-start>شروع ضبط</button><button type="button" class="btn mini danger" data-voice-stop disabled>توقف</button><span class="voice-recorder-time" data-voice-time>۰۰:۰۰</span></div><audio controls preload="metadata" data-voice-preview hidden></audio><label>عنوان / توضیح کوتاه<input type="text" data-voice-caption placeholder="مثلاً توضیح مرحله"></label><button type="button" class="btn mini ghost" data-voice-save disabled>ذخیره و اتصال ویس</button><p class="muted voice-recorder-status" data-voice-status></p></section></div></details>';return $h;}
-function render_entity_media_public(PDO $db,string $type,int $id,bool $share=false,string $shareToken=''): string {$rows=entity_media_rows($db,$type,$id);$visible=[];foreach($rows as$r){$scope=(string)($r['access_scope']??'inherit');$ok=$scope==='public'||$scope==='inherit'||($share&&$scope==='share');if($scope==='private'||(!$share&&$scope==='share'))$ok=false;if($ok&&media_link_token($r)!=='')$visible[]=$r;}if(!$visible)return '';$count=count($visible);$cols=$count===2?2:($count===3?3:0);$h='<div class="public-entity-media'.($cols?' media-cols-'.$cols:'').'">';foreach($visible as$r){$k=entity_media_kind($r);$src=media_stream_url($r,$share,$shareToken).'&inline=1';$down=media_stream_url($r,$share,$shareToken);$h.='<article class="public-entity-media-item media-kind-'.e($k).'">';$inline=(string)$r['display_mode']!=='attachment'&&in_array($k,['image','audio','video'],true);if($inline&&$k==='image')$h.='<button type="button" class="media-lightbox-trigger" data-lightbox-src="'.e($src).'" data-lightbox-alt="'.e($r['original_name']).'" aria-label="نمایش بزرگ تصویر"><img loading="eager" decoding="async" src="'.e($src).'" alt="'.e($r['original_name']).'"></button>';elseif($inline&&$k==='audio')$h.='<audio controls preload="metadata" src="'.e($src).'"></audio>';elseif($inline&&$k==='video')$h.='<video controls preload="metadata" src="'.e($src).'"></video>';$h.='<div><a href="'.e($down).'">📎 '.e($r['original_name']).'</a>'.(!empty($r['caption'])?'<p>'.e($r['caption']).'</p>':'').'</div></article>';}$h.='</div>';return $h;}
-function copy_entity_media_links(PDO $db,string $srcType,int $srcId,string $dstType,int $dstId): void {$q=$db->prepare('SELECT file_id,display_mode,caption,position,access_scope FROM entity_media_links WHERE entity_type=? AND entity_id=?');$q->execute([$srcType,$srcId]);$i=$db->prepare('INSERT OR IGNORE INTO entity_media_links(entity_type,entity_id,file_id,display_mode,caption,position,created_at,updated_at,access_scope,access_token) VALUES(?,?,?,?,?,?,?,?,?,?)');foreach($q as$r)$i->execute([$dstType,$dstId,(int)$r['file_id'],$r['display_mode'],$r['caption'],(int)$r['position'],now(),now(),$r['access_scope']??'inherit',bin2hex(random_bytes(24))]);}
+function render_media_cards_admin(PDO $db,string $type,int $id): string {$rows=entity_media_rows($db,$type,$id);if(!$rows)return '';$count=count($rows);$cols=$count===2?2:($count===3?3:0);$h='<div class="entity-media-grid'.($cols?' media-cols-'.$cols:'').'">';foreach($rows as$r){$k=entity_media_kind($r);$src=media_stream_url($r).'&inline=1';$down=media_stream_url($r);$h.='<article class="entity-media-card media-kind-'.e($k).'"><div class="entity-media-preview">';if($k==='image')$h.='<button type="button" class="media-lightbox-trigger" data-lightbox-src="'.e($src).'" data-lightbox-alt="'.e($r['original_name']).'" aria-label="نمایش بزرگ تصویر"><img loading="lazy" decoding="async" src="'.e($src).'" alt="'.e($r['original_name']).'"></button>';elseif($k==='audio')$h.='<audio controls preload="metadata" src="'.e($src).'"></audio>';elseif($k==='video')$h.='<video controls preload="metadata" src="'.e($src).'"></video>';else $h.='<span class="file-icon large">'.e(managed_file_icon((string)$r['file_ext'])).'</span>';$h.='</div><div class="entity-media-meta"><b>'.e($r['original_name']).'</b><small>'.e(strtoupper((string)$r['file_ext'])).' · '.e(format_bytes((int)$r['file_size'])).'</small>'.(!empty($r['caption'])?'<p>'.e($r['caption']).'</p>':'').(!empty($r['transcript'])?'<details class="media-transcript"><summary>متن ویس</summary><p>'.nl2br(e($r['transcript'])).'</p></details>':'').'<div class="entity-media-actions"><a class="btn mini ghost" href="'.e($down).'">⇩ فایل</a><form method="post">'.csrf_field().'<input type="hidden" name="action" value="detach_entity_media"><input type="hidden" name="media_id" value="'.(int)$r['id'].'"><button class="btn mini danger">حذف پیوست</button></form></div></div></article>';}$h.='</div>';return $h;}
+function render_entity_media_manager_eager(PDO $db,int $uid,string $type,int $id,string $title='رسانه و فایل‌ها'): string {if(!media_entity_owner($db,$type,$id,$uid))return '';$module=module_key_for_entity_type($type);if($module===null||!module_user_can($db,$uid,$module,'view'))return '';$files=[];static $fileCache=[];$fileKey=spl_object_id($db).':'.$uid;if(isset($fileCache[$fileKey]))$files=$fileCache[$fileKey];elseif(module_user_can($db,$uid,'files','view')){$q=$db->prepare('SELECT id,original_name FROM user_files WHERE user_id=? ORDER BY created_at DESC LIMIT 250');$q->execute([$uid]);$files=$fileCache[$fileKey]=$q->fetchAll();}$access='<label>دسترسی رسانه<select name="access_scope"><option value="inherit" selected>همراه با محتوا (پیشنهادی)</option><option value="private">فقط خصوصی</option><option value="share">فقط Share</option><option value="public">عمومی</option></select></label>';$h='<details class="entity-media-manager"><summary>◫ '.e($title).'</summary>'.render_media_cards_admin($db,$type,$id).'<div class="entity-media-add-grid"><form method="post" class="stack compact-stack">'.csrf_field().'<input type="hidden" name="action" value="attach_entity_media"><input type="hidden" name="entity_type" value="'.e($type).'"><input type="hidden" name="entity_id" value="'.$id.'"><label>انتخاب از فایل‌های من<select name="file_id" required><option value="">انتخاب فایل…</option>';foreach($files as$f)$h.='<option value="'.(int)$f['id'].'">'.e($f['original_name']).'</option>';$h.='</select></label><label>نمایش<select name="display_mode"><option value="auto">خودکار</option><option value="inline">داخل محتوا</option><option value="attachment">فقط پیوست</option></select></label>'.$access.'<label>کپشن<input name="caption"></label><button class="btn mini ghost">اتصال</button></form><form method="post" enctype="multipart/form-data" class="stack compact-stack">'.csrf_field().'<input type="hidden" name="action" value="upload_entity_media"><input type="hidden" name="entity_type" value="'.e($type).'"><input type="hidden" name="entity_id" value="'.$id.'"><label>آپلود جدید<input type="file" name="media_file" accept="image/*,audio/*,video/*,.pdf,.txt,.md,.zip,.rar,.7z,.docx,.xlsx,.pptx" required></label><label>نمایش<select name="display_mode"><option value="auto">خودکار</option><option value="inline">داخل محتوا</option><option value="attachment">فقط پیوست</option></select></label>'.$access.'<label>کپشن<input name="caption"></label><button class="btn mini primary">آپلود و اتصال</button></form><section class="voice-recorder" data-voice-recorder><div class="voice-recorder-head"><b>🎙 ضبط سریع ویس</b><small>شروع، صحبت، توقف و ذخیره؛ بدون رفتن به صفحه فایل‌ها.</small></div><div class="voice-recorder-controls"><button type="button" class="btn mini primary" data-voice-start>شروع ضبط</button><button type="button" class="btn mini danger" data-voice-stop disabled>توقف</button><span class="voice-recorder-time" data-voice-time>۰۰:۰۰</span></div><audio controls preload="metadata" data-voice-preview hidden></audio><label>عنوان / توضیح کوتاه<input type="text" data-voice-caption placeholder="مثلاً توضیح مرحله"></label><label>متن ویس <small class="muted">اختیاری</small><textarea name="transcript" rows="3" data-voice-transcript placeholder="می‌توانی متن را بنویسی یا در مرورگر پشتیبانی‌شده همزمان تبدیل گفتار به متن شود."></textarea></label><button type="button" class="btn mini ghost" data-voice-dictate>⌁ تبدیل گفتار به متن</button><button type="button" class="btn mini primary" data-voice-save disabled>ذخیره و اتصال ویس</button><p class="muted voice-recorder-status" data-voice-status></p></section></div></details>';return $h;}
+function render_entity_media_public(PDO $db,string $type,int $id,bool $share=false,string $shareToken=''): string {$rows=entity_media_rows($db,$type,$id);$visible=[];foreach($rows as$r){$scope=(string)($r['access_scope']??'inherit');$ok=$scope==='public'||$scope==='inherit'||($share&&$scope==='share');if($scope==='private'||(!$share&&$scope==='share'))$ok=false;if($ok&&media_link_token($r)!=='')$visible[]=$r;}if(!$visible)return '';$count=count($visible);$cols=$count===2?2:($count===3?3:0);$h='<div class="public-entity-media'.($cols?' media-cols-'.$cols:'').'">';foreach($visible as$r){$k=entity_media_kind($r);$src=media_stream_url($r,$share,$shareToken).'&inline=1';$down=media_stream_url($r,$share,$shareToken);$h.='<article class="public-entity-media-item media-kind-'.e($k).'">';$inline=(string)$r['display_mode']!=='attachment'&&in_array($k,['image','audio','video'],true);if($inline&&$k==='image')$h.='<button type="button" class="media-lightbox-trigger" data-lightbox-src="'.e($src).'" data-lightbox-alt="'.e($r['original_name']).'" aria-label="نمایش بزرگ تصویر"><img loading="lazy" decoding="async" src="'.e($src).'" alt="'.e($r['original_name']).'"></button>';elseif($inline&&$k==='audio')$h.='<audio controls preload="metadata" src="'.e($src).'"></audio>';elseif($inline&&$k==='video')$h.='<video controls preload="metadata" src="'.e($src).'"></video>';$h.='<div><a href="'.e($down).'">📎 '.e($r['original_name']).'</a>'.(!empty($r['caption'])?'<p>'.e($r['caption']).'</p>':'').(!empty($r['transcript'])?'<details class="media-transcript"><summary>متن ویس</summary><p>'.nl2br(e($r['transcript'])).'</p></details>':'').'</div></article>';}$h.='</div>';return $h;}
+function copy_entity_media_links(PDO $db,string $srcType,int $srcId,string $dstType,int $dstId): void {$q=$db->prepare('SELECT file_id,display_mode,caption,position,access_scope,transcript FROM entity_media_links WHERE entity_type=? AND entity_id=?');$q->execute([$srcType,$srcId]);$i=$db->prepare('INSERT OR IGNORE INTO entity_media_links(entity_type,entity_id,file_id,display_mode,caption,position,created_at,updated_at,access_scope,access_token,transcript) VALUES(?,?,?,?,?,?,?,?,?,?,?)');foreach($q as$r)$i->execute([$dstType,$dstId,(int)$r['file_id'],$r['display_mode'],$r['caption'],(int)$r['position'],now(),now(),$r['access_scope']??'inherit',bin2hex(random_bytes(24)),$r['transcript']??'']);}
 
 
 // v1.2.35 — project stages can form an arbitrary-depth tree.
@@ -721,39 +848,67 @@ function project_stage_tree_rows(array $rows): array {
     foreach($rows as $r){$id=(int)$r['id'];if(!isset($seen[$id])){$r['_stage_number']=(string)(count($out)+1);$r['_stage_depth']=0;$out[]=$r;}}
     return $out;
 }
-function project_stage_descendant_ids(PDO $db,int $stageId): array {
-    $out=[];$todo=[$stageId];$seen=[];$q=$db->prepare('SELECT id FROM project_stages WHERE parent_stage_id=? ORDER BY position,id');
-    while($todo){$pid=array_pop($todo);if(isset($seen[$pid]))continue;$seen[$pid]=1;$q->execute([$pid]);foreach($q as$r){$id=(int)$r['id'];$out[]=$id;$todo[]=$id;}}
-    return $out;
+function delete_scoped_tree_rows(PDO $db,string $kind,int $rootId,int $containerId): bool {
+    $defs=[
+      'checklist'=>['table'=>'checklist_items','container'=>'checklist_id','parent'=>'parent_item_id','media'=>'checklist_item'],
+      'project'=>['table'=>'project_stages','container'=>'project_id','parent'=>'parent_stage_id','media'=>'project_stage'],
+      'template'=>['table'=>'workflow_template_stages','container'=>'template_id','parent'=>'parent_stage_id','media'=>'template_stage'],
+    ];
+    if(!isset($defs[$kind])||$rootId<=0||$containerId<=0)return false;
+    $d=$defs[$kind];$table=$d['table'];$container=$d['container'];$parent=$d['parent'];
+    $exists=$db->prepare("SELECT 1 FROM $table WHERE id=? AND $container=?");$exists->execute([$rootId,$containerId]);if(!$exists->fetchColumn())return false;
+    $cte="WITH RECURSIVE kids(id) AS (SELECT ? UNION SELECT t.id FROM $table t JOIN kids k ON t.$parent=k.id WHERE t.$container=?) ";
+    // A malformed cross-container parent link must not let ON DELETE CASCADE remove somebody else's row.
+    $detach=$db->prepare($cte."UPDATE $table SET $parent=NULL WHERE $container<>? AND $parent IN (SELECT id FROM kids)");$detach->execute([$rootId,$containerId,$containerId]);
+    $media=$db->prepare($cte."DELETE FROM entity_media_links WHERE entity_type=? AND entity_id IN (SELECT id FROM kids)");$media->execute([$rootId,$containerId,$d['media']]);
+    $delete=$db->prepare($cte."DELETE FROM $table WHERE $container=? AND id IN (SELECT id FROM kids)");$delete->execute([$rootId,$containerId,$containerId]);
+    return true;
 }
 
 
 // v1.2.38 — a parent project stage completes automatically when all of its children/subitems complete.
-function recalc_project_stage_completion(PDO $db,int $stageId,bool $bubble=true): void {
-    $q=$db->prepare('SELECT id,parent_stage_id,is_done FROM project_stages WHERE id=?');$q->execute([$stageId]);$st=$q->fetch();if(!$st)return;
+function recalc_project_stage_completion(PDO $db,int $stageId,bool $bubble=true,int $expectedProjectId=0,array $visited=[]): void {
+    if($stageId<=0||isset($visited[$stageId]))return;$visited[$stageId]=true;
+    $q=$db->prepare('SELECT id,project_id,parent_stage_id,is_done FROM project_stages WHERE id=?');$q->execute([$stageId]);$st=$q->fetch();if(!$st)return;
+    $projectId=(int)$st['project_id'];if($projectId<=0||($expectedProjectId>0&&$projectId!==$expectedProjectId))return;if($expectedProjectId<=0)$expectedProjectId=$projectId;
     $required=[];
-    $q=$db->prepare('SELECT is_done FROM project_stages WHERE parent_stage_id=? ORDER BY position,id');$q->execute([$stageId]);foreach($q as$r)$required[]=(int)$r['is_done'];
-    ensure_project_stage_template_sync($db,$stageId);
+    $q=$db->prepare('SELECT is_done FROM project_stages WHERE parent_stage_id=? AND project_id=? ORDER BY position,id');$q->execute([$stageId,$projectId]);foreach($q as$r)$required[]=(int)$r['is_done'];
     $q=$db->prepare("SELECT CASE WHEN i.sync_enabled=1 AND s.id IS NOT NULL THEN s.is_done ELSE i.is_done END d FROM project_stage_template_items i LEFT JOIN workflow_template_stages s ON s.id=i.template_stage_id WHERE i.stage_id=?");$q->execute([$stageId]);foreach($q as$r)$required[]=(int)$r['d'];
-    ensure_project_stage_checklist_sync($db,$stageId);
     $q=$db->prepare("SELECT CASE WHEN i.sync_enabled=1 AND c.id IS NOT NULL THEN c.is_done ELSE i.is_done END d FROM project_stage_checklist_items i LEFT JOIN checklist_items c ON c.id=i.checklist_item_id WHERE i.stage_id=?");$q->execute([$stageId]);foreach($q as$r)$required[]=(int)$r['d'];
     if($required){$done=!in_array(0,$required,true);$newDone=$done?1:0;if($newDone!==(int)$st['is_done'])$db->prepare('UPDATE project_stages SET is_done=?,completed_at=?,updated_at=? WHERE id=?')->execute([$newDone,$newDone?now():null,now(),$stageId]);}
-    $parent=(int)($st['parent_stage_id']??0);if($bubble&&$parent>0)recalc_project_stage_completion($db,$parent,true);
+    if(function_exists('favorites_complete_tasks'))favorites_complete_tasks($db,'project',$stageId);
+    $parent=(int)($st['parent_stage_id']??0);if($bubble&&$parent>0)recalc_project_stage_completion($db,$parent,true,$expectedProjectId,$visited);
 }
-function recalc_template_parent_completion(PDO $db,int $stageId): void {
+function recalc_template_parent_completion(PDO $db,int $stageId,int $expectedTemplateId=0,array $visited=[]): void {
+    if($stageId<=0||isset($visited[$stageId]))return;$visited[$stageId]=true;
     $q=$db->prepare('SELECT template_id,parent_stage_id,is_done FROM workflow_template_stages WHERE id=?');$q->execute([$stageId]);$st=$q->fetch();if(!$st)return;
-    $c=$db->prepare('SELECT COUNT(*) total,SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done FROM workflow_template_stages WHERE parent_stage_id=?');$c->execute([$stageId]);$r=$c->fetch();
+    $templateId=(int)$st['template_id'];if($templateId<=0||($expectedTemplateId>0&&$templateId!==$expectedTemplateId))return;if($expectedTemplateId<=0)$expectedTemplateId=$templateId;
+    $c=$db->prepare('SELECT COUNT(*) total,SUM(CASE WHEN is_done=1 THEN 1 ELSE 0 END) done FROM workflow_template_stages WHERE parent_stage_id=? AND template_id=?');$c->execute([$stageId,$templateId]);$r=$c->fetch();
     if((int)$r['total']>0){$done=((int)$r['done']===(int)$r['total']);if(($done?1:0)!==(int)$st['is_done']){$db->prepare('UPDATE workflow_template_stages SET is_done=?,completed_at=? WHERE id=?')->execute([$done?1:0,$done?now():null,$stageId]);sync_template_stage_to_project_items($db,$stageId);}}
-    $parent=(int)($st['parent_stage_id']??0);if($parent>0)recalc_template_parent_completion($db,$parent);
+    $parent=(int)($st['parent_stage_id']??0);if($parent>0)recalc_template_parent_completion($db,$parent,$expectedTemplateId,$visited);
 }
 function render_stage_linked_notes_manager(PDO $db,int $uid,int $projectId,int $stageId,array $availableNotes): string {
     $q=$db->prepare('SELECT l.*,n.title,n.body,n.category,n.updated_at FROM project_stage_note_links l JOIN notes n ON n.id=l.note_id WHERE l.stage_id=? AND n.user_id=? AND n.is_archived=0 ORDER BY l.position,l.note_id');$q->execute([$stageId,$uid]);$rows=$q->fetchAll();
     $h='<details class="stage-note-manager"><summary>📝 یادداشت‌های مرحله'.($rows?' · '.fa_digits(count($rows)):'').'</summary><div class="stage-note-list">';
-    foreach($rows as$r){$snippet=trim(strip_tags((string)$r['body']));if(mb_strlen($snippet)>180)$snippet=mb_substr($snippet,0,180).'…';$h.='<article class="stage-linked-note"><div><a href="'.url('note',['id'=>(int)$r['note_id']]).'"><b>'.e($r['title']).'</b></a>'.($snippet!==''?'<p>'.e($snippet).'</p>':'').'<small>'.e($r['category']).' · '.e(fa_date($r['updated_at'])).'</small></div><div class="stage-note-actions"><form method="post">'.csrf_field().'<input type="hidden" name="action" value="toggle_project_stage_note_public"><input type="hidden" name="stage_id" value="'.$stageId.'"><input type="hidden" name="note_id" value="'.(int)$r['note_id'].'"><button class="btn mini ghost">'.(!empty($r['show_public'])?'نمایش در Public/Share ✓':'خصوصی').'</button></form><form method="post">'.csrf_field().'<input type="hidden" name="action" value="unlink_note_from_project_stage"><input type="hidden" name="stage_id" value="'.$stageId.'"><input type="hidden" name="note_id" value="'.(int)$r['note_id'].'"><button class="btn mini danger">قطع ارتباط</button></form></div></article>';}
+    foreach($rows as$r){$snippet=trim(strip_tags((string)$r['body']));if(text_len($snippet)>180)$snippet=text_substr($snippet,0,180).'…';$h.='<article class="stage-linked-note"><div><a href="'.url('note',['id'=>(int)$r['note_id']]).'"><b>'.e($r['title']).'</b></a>'.($snippet!==''?'<p>'.e($snippet).'</p>':'').'<small>'.e($r['category']).' · '.e(fa_date($r['updated_at'])).'</small></div><div class="stage-note-actions"><form method="post">'.csrf_field().'<input type="hidden" name="action" value="toggle_project_stage_note_public"><input type="hidden" name="stage_id" value="'.$stageId.'"><input type="hidden" name="note_id" value="'.(int)$r['note_id'].'"><button class="btn mini ghost">'.(!empty($r['show_public'])?'نمایش در Public/Share ✓':'خصوصی').'</button></form><form method="post">'.csrf_field().'<input type="hidden" name="action" value="unlink_note_from_project_stage"><input type="hidden" name="stage_id" value="'.$stageId.'"><input type="hidden" name="note_id" value="'.(int)$r['note_id'].'"><button class="btn mini danger">قطع ارتباط</button></form></div></article>';}
     if(!$rows)$h.='<div class="empty small">یادداشتی به این مرحله وصل نشده.</div>';
     $h.='</div><div class="stage-note-add-grid"><form method="post" class="compact-form">'.csrf_field().'<input type="hidden" name="action" value="link_note_to_project_stage"><input type="hidden" name="project_id" value="'.$projectId.'"><input type="hidden" name="stage_id" value="'.$stageId.'"><select name="note_id" required><option value="">انتخاب یادداشت موجود…</option>';foreach($availableNotes as$n)$h.='<option value="'.(int)$n['id'].'">'.e($n['title']).'</option>';$h.='</select><label class="check-line"><input type="checkbox" name="show_public" value="1"> نمایش در Public/Share</label><button class="btn mini primary">اتصال یادداشت</button></form><form method="post" class="compact-form">'.csrf_field().'<input type="hidden" name="action" value="create_note_for_project_stage"><input type="hidden" name="project_id" value="'.$projectId.'"><input type="hidden" name="stage_id" value="'.$stageId.'"><input name="title" placeholder="عنوان یادداشت جدید" required><textarea name="body" rows="3" placeholder="متن یادداشت…"></textarea><label class="check-line"><input type="checkbox" name="show_public" value="1"> نمایش در Public/Share</label><button class="btn mini ghost">＋ ساخت و اتصال</button></form></div></details>';
     return $h;
 }
 function render_public_stage_notes(PDO $db,int $stageId): string {
-    $q=$db->prepare('SELECT n.title,n.body,n.updated_at FROM project_stage_note_links l JOIN notes n ON n.id=l.note_id WHERE l.stage_id=? AND l.show_public=1 AND n.is_archived=0 ORDER BY l.position,l.note_id');$q->execute([$stageId]);$rows=$q->fetchAll();if(!$rows)return '';$h='<div class="public-stage-notes">';foreach($rows as$r)$h.='<aside class="public-stage-note"><b>📝 '.e($r['title']).'</b><div class="public-stage-note-body">'.note_body_html((string)$r['body']).'</div><small>آخرین ویرایش '.e(fa_date($r['updated_at'])).'</small></aside>';return $h.'</div>';
+    if(!module_public_enabled($db,'notes'))return '';
+    $q=$db->prepare('SELECT n.title,n.body,n.updated_at FROM project_stage_note_links l JOIN project_stages ps ON ps.id=l.stage_id JOIN projects p ON p.id=ps.project_id JOIN notes n ON n.id=l.note_id AND n.user_id=p.user_id WHERE l.stage_id=? AND l.project_id=p.id AND l.show_public=1 AND n.is_archived=0 AND NOT EXISTS(SELECT 1 FROM public_listings pl WHERE pl.entity_type=\'note\' AND pl.entity_id=n.id AND pl.private_override=1) ORDER BY l.position,l.note_id');$q->execute([$stageId]);$rows=$q->fetchAll();if(!$rows)return '';$h='<div class="public-stage-notes">';foreach($rows as$r)$h.='<aside class="public-stage-note"><b>📝 '.e($r['title']).'</b><div class="public-stage-note-body">'.note_body_html((string)$r['body']).'</div><small>آخرین ویرایش '.e(fa_date($r['updated_at'])).'</small></aside>';return $h.'</div>';
+}
+
+// Escape literal searches with SQL ESCAPE '!'. Proxy helpers live in network.php.
+function like_escape(string $s): string
+{
+    return str_replace(['!','%','_'],['!!','!%','!_'],$s);
+}
+
+function render_entity_media_manager(PDO $db,int $uid,string $type,int $id,string $title='رسانه و فایل‌ها'): string {
+    $module=module_key_for_entity_type($type);if(!$module||!module_user_can($db,$uid,$module,'view'))return '';
+    if(isset($_GET['media'])&&$_GET['media']==='expanded')return render_entity_media_manager_eager($db,$uid,$type,$id,$title);
+    $back=url((string)($_GET['page']??'dashboard'),['id'=>(int)($_GET['id']??0),'media'=>'expanded']);
+    return '<details class="entity-media-manager lazy-media" data-lazy-media data-media-type="'.e($type).'" data-media-id="'.$id.'"><summary>'.e($title).'</summary><div data-media-content><p class="muted">هنگام بازشدن بارگذاری می‌شود.</p><noscript><a href="'.e($back).'">بارگذاری رسانه‌های این صفحه</a></noscript></div></details>';
 }

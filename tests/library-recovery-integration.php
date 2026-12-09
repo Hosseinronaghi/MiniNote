@@ -1,0 +1,14 @@
+<?php
+declare(strict_types=1);
+if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
+$root=dirname(__DIR__);foreach(['storage','db','functions','network','runtime','professional','modules','auth','advanced','favorites','restore'] as $file)require_once $root.'/app/'.$file.'.php';
+function mininote_log_event(...$args): void{}
+$dir=sys_get_temp_dir().'/mininote-library-recovery-'.bin2hex(random_bytes(6));ensure_private_dir($dir);
+$make=function(string $name)use($dir):array{$base=$dir.'/'.$name;$c=['data_path'=>$base.'/runtime','db_path'=>$base.'/state/custom.sqlite','upload_path'=>$base.'/upload','public_file_path'=>$base.'/public','plugin_path'=>$base.'/plugins','backup_path'=>$base.'/backups'];foreach([$c['data_path'],dirname($c['db_path']),$c['upload_path'],$c['public_file_path'],$c['plugin_path'],$c['backup_path']] as $p)ensure_private_dir($p);return $c;};
+$init=function(array $c):PDO{$db=db($c['db_path']);initialize_schema($db);professional_initialize_schema($db);favorites_initialize_schema($db);modules_initialize_schema($db);advanced_initialize_schema($db);$db->exec('CREATE TABLE app_meta(meta_key TEXT PRIMARY KEY,meta_value TEXT NOT NULL)');$db->exec("INSERT INTO app_meta VALUES('schema_version','180')");$db->prepare("INSERT INTO users(username,password_hash,display_name,role,created_at) VALUES('fixture','hash','Fixture','admin',?)")->execute([now()]);return $db;};
+$check=fn($ok,$msg)=>$ok?:throw new RuntimeException($msg);
+try{
+    $a=$make('source');$dbA=$init($a);$id=favorite_save($dbA,1,['kind'=>'book','title'=>'Recovery book','status'=>'active','notes'=>'Private recovery notes','collections'=>'Recovery','page'=>'20','pages'=>'100']);file_put_contents($a['upload_path'].'/fixture.txt','backup content');mininote_runtime_enter($a);[$ok,$name]=professional_create_backup($dbA,$a);$check($ok,$name);fclose($GLOBALS['mininote_runtime_lock']);unset($GLOBALS['mininote_runtime_lock']);
+    $b=$make('target');$dbB=$init($b);copy($a['backup_path'].'/'.$name,$b['backup_path'].'/'.$name);file_put_contents($b['upload_path'].'/fixture.txt','target content');mininote_runtime_enter($b);[$ok,$message]=professional_restore_backup($b,$dbB,$name);$check($ok,$message);$row=favorite_get($dbB,1,$id);$check($row&&$row['notes']==='Private recovery notes','Library did not restore to another install');$check(favorite_collection_names($dbB,1,$id)===['Recovery'],'Collections did not restore');$check(file_get_contents($b['upload_path'].'/fixture.txt')==='backup content','Custom-path files did not restore');$check($dbB->query('PRAGMA foreign_key_check')->fetch()===false,'Foreign key violation after restore');
+    echo "Library recovery passed: full backup restored into a separate installation with different custom paths\n";
+}finally{if(isset($GLOBALS['mininote_runtime_lock'])){fclose($GLOBALS['mininote_runtime_lock']);unset($GLOBALS['mininote_runtime_lock']);}$dbA=$dbB=null;mininote_remove_path($dir);}

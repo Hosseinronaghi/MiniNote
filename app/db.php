@@ -1,4 +1,13 @@
 <?php
+// Keep PDO aware of the transaction while reserving the SQLite writer lock
+// before reads that decide whether an administrator/item may be changed.
+function db_begin_write_transaction(PDO $db): void
+{
+    $db->beginTransaction();
+    try{$db->exec('UPDATE users SET id=id WHERE 0');}
+    catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
+
 function db(string $path): PDO
 {
     $dir = dirname($path);
@@ -13,7 +22,8 @@ function db(string $path): PDO
     ]);
     $pdo->exec('PRAGMA foreign_keys = ON');
     $pdo->exec('PRAGMA busy_timeout = 5000');
-    $pdo->exec('PRAGMA journal_mode = WAL');
+    $mode=strtolower((string)$pdo->query('PRAGMA journal_mode')->fetchColumn());
+    if($mode!=='wal')$pdo->query('PRAGMA journal_mode = WAL')->fetchColumn();
     $pdo->exec('PRAGMA synchronous = NORMAL');
     if (is_file($path)) @chmod($path, 0600);
     return $pdo;
@@ -46,8 +56,23 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     display_name TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    last_login_at TEXT NULL
+    last_login_at TEXT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    session_version INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NULL
 );
+
+CREATE TABLE IF NOT EXISTS security_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    subject_hash TEXT NOT NULL,
+    ip_hash TEXT NOT NULL,
+    succeeded INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_security_attempt_subject ON security_attempts(action,subject_hash,succeeded,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_attempt_ip ON security_attempts(action,ip_hash,succeeded,created_at DESC);
 
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -457,6 +482,7 @@ CREATE TABLE IF NOT EXISTS public_listings (
     entity_type TEXT NOT NULL,
     entity_id INTEGER NOT NULL,
     public_slug TEXT NOT NULL,
+    private_override INTEGER NOT NULL DEFAULT 0,
     is_public INTEGER NOT NULL DEFAULT 0,
     show_on_home INTEGER NOT NULL DEFAULT 0,
     allow_feedback INTEGER NOT NULL DEFAULT 0,
@@ -535,6 +561,17 @@ CREATE TABLE IF NOT EXISTS public_section_categories (
 CREATE INDEX IF NOT EXISTS idx_public_section_categories ON public_section_categories(user_id,entity_type,category_key);
 
 SQL);
+    // v1.6.2 — password changes and administrator resets revoke older sessions.
+    sqlite_add_column($db, 'users', "session_version INTEGER NOT NULL DEFAULT 1");
+
+    // v1.4.1 — multi-user administration. The oldest existing account becomes admin on upgrade.
+    sqlite_add_column($db, 'users', "role TEXT NOT NULL DEFAULT 'user'");
+    sqlite_add_column($db, 'users', "is_active INTEGER NOT NULL DEFAULT 1");
+    sqlite_add_column($db, 'users', "updated_at TEXT NULL");
+    $db->exec("UPDATE users SET role='admin' WHERE id=(SELECT MIN(id) FROM users) AND NOT EXISTS(SELECT 1 FROM users WHERE role='admin')");
+    $db->exec("UPDATE users SET is_active=1 WHERE is_active IS NULL");
+    $db->exec("UPDATE users SET updated_at=created_at WHERE updated_at IS NULL");
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role,is_active,id)');
 
     // Safe, idempotent upgrades for databases created by v1.0.x.
     sqlite_add_column($db, 'checklist_items', "link_url TEXT NOT NULL DEFAULT ''");
@@ -691,4 +728,10 @@ SQL);
     $db->exec('CREATE INDEX IF NOT EXISTS idx_links_user_opened ON links(user_id, last_opened_at DESC)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_links_user_clicks ON links(user_id, click_count DESC)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_links_user_health ON links(user_id, health_status, last_checked_at)');
+
+    // v1.6.7 (schema 164) — cover the most frequent list queries (user scope + recency).
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_projects_user_list ON projects(user_id, is_archived, updated_at DESC)');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_checklists_user_list ON checklists(user_id, is_archived, updated_at DESC)');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_templates_user_updated ON workflow_templates(user_id, updated_at DESC)');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_link_tag_map_tag ON link_tag_map(tag_id, link_id)');
 }
