@@ -21,6 +21,7 @@
     if ($contentLength > 0 && $postLimit > 0 && $postLimit !== PHP_INT_MAX && $contentLength > $postLimit && empty($_POST) && empty($_FILES)) {
         flash('آپلود انجام نشد: حجم درخواست از محدودیت post_max_size هاست ('.e((string)(ini_get('post_max_size') ?: 'نامشخص')).') بیشتر است. فایل کوچک‌تر انتخاب کن یا محدودیت PHP هاست را افزایش بده.', 'error');
         $backId = (int)($_GET['id'] ?? 0);
+        if(($_GET['page']??null)==='note')redirect(url('note',$backId?['id'=>$backId]:[]));
         redirect($backId ? url('project', ['id'=>$backId]) : url('projects'));
     }
     verify_csrf();
@@ -290,7 +291,7 @@
     if($action==='save_inbox_item'){
         $title=text_substr(trim((string)($_POST['title']??'')),0,200);$body=text_substr(trim((string)($_POST['body']??'')),0,10000);$src=normalize_http_url((string)($_POST['source_url']??''));
         if($title===''&&$body===''&&$src===''){flash('چیزی برای ثبت وارد نشده است.','error');redirect(url('inbox'));}
-        $db->prepare('INSERT INTO inbox_items(user_id,title,body,source_url,kind,status,created_at,updated_at) VALUES(?,?,?,?,\'text\',\'new\',?,?)')->execute([$uid,$title,$body,$src,now(),now()]);professional_log($db,$uid,'inbox.create','مورد جدید در صندوق ورودی ثبت شد.');flash('در صندوق ورودی ثبت شد.');redirect(url('inbox'));
+        $db->prepare('INSERT INTO inbox_items(user_id,title,body,source_url,kind,status,created_at,updated_at) VALUES(?,?,?,?,\'text\',\'new\',?,?)')->execute([$uid,$title,$body,$src,now(),now()]);professional_log($db,$uid,'inbox.create','مورد جدید در صندوق ورودی ثبت شد.');flash('در صندوق ورودی ثبت شد.');redirect(url(isset($_POST['today_capture'])?'dashboard':'inbox'));
     }
     if($action==='archive_inbox_item'){$id=(int)($_POST['id']??0);$db->prepare("UPDATE inbox_items SET status='archived',updated_at=? WHERE id=? AND user_id=?")->execute([now(),$id,$uid]);redirect(url('inbox'));}
     if($action==='inbox_to_note'){
@@ -374,22 +375,58 @@
             $mid=(int)($_POST['media_id']??0);$q=$db->prepare('SELECT nm.note_id,n.user_id FROM note_media nm JOIN notes n ON n.id=nm.note_id WHERE nm.id=?');$q->execute([$mid]);$m=$q->fetch();if($m&&(int)$m['user_id']===$uid)$db->prepare('DELETE FROM note_media WHERE id=?')->execute([$mid]);else flash('رسانه پیدا نشد.','error');redirect(url('note',['id'=>$m['note_id']??0]));
 
         case 'save_note':
-            $id = (int)($_POST['id'] ?? 0);
-            if($id>0&&!owned_row($db,'notes',$id,$uid)){flash('یادداشت برای ویرایش پیدا نشد.','error');redirect(url('notes'));}
-            $title = trim((string)($_POST['title'] ?? ''));
-            $body = sanitize_note_html((string)($_POST['body'] ?? ''));
-            $category = normalize_content_category($_POST['category'] ?? 'عمومی');
-            if ($title === '') $title = 'یادداشت بدون عنوان';
-            if ($id && owned_row($db, 'notes', $id, $uid)) {
-                professional_snapshot_entity($db,$uid,'note',$id);
-                $db->prepare('UPDATE notes SET title=?,body=?,category=?,updated_at=? WHERE id=? AND user_id=?')->execute([$title,$body,$category,now(),$id,$uid]);
-                flash('یادداشت ذخیره شد.');
-            } else {
-                $db->prepare('INSERT INTO notes(user_id,title,body,category,created_at,updated_at) VALUES(?,?,?,?,?,?)')->execute([$uid,$title,$body,$category,now(),now()]);
-                $id = (int)$db->lastInsertId();
-                flash('یادداشت ساخته شد.');
+            $id = max(0,(int)($_POST['id'] ?? 0));
+            $back=url('note',$id?['id'=>$id]:[]);
+            if($id&&!owned_row($db,'notes',$id,$uid)){flash('یادداشت برای ویرایش پیدا نشد.','error');redirect(url('notes'));}
+            $readNote=static fn(string $k): string=>is_string($_POST[$k]??null)?$_POST[$k]:'';
+            $title=trim($readNote('title'))?:'یادداشت بدون عنوان';
+            $body=sanitize_note_html($readNote('body'));
+            $category=normalize_content_category($readNote('category')?:'عمومی');
+            $editable=$readNote('note_html_mode')==='editable';
+            $remove=$readNote('note_html_remove')==='1';
+            $upload=null;$existing=$id;
+            try{
+                if(isset($_FILES['note_html'])&&($_FILES['note_html']['error']??null)!==UPLOAD_ERR_NO_FILE){
+                    $upload=note_html_upload($_FILES['note_html'],$config,$editable);
+                    if($editable)$body.=($body!==''?'<br><br>':'').$upload[1];
+                }
+                db_begin_write_transaction($db);
+                if($id){
+                    if(!owned_row($db,'notes',$id,$uid))throw new InvalidArgumentException('یادداشت برای ویرایش پیدا نشد.');
+                    if(isset($_POST['note_revision'])&&!hash_equals(note_edit_revision($db,owned_row($db,'notes',$id,$uid)),$readNote('note_revision')))
+                        throw new InvalidArgumentException('یادداشت در صفحهٔ دیگری تغییر کرده است. متن خود را از پیش‌نویس بازیابی کنید.');
+                    professional_snapshot_entity($db,$uid,'note',$id);
+                    $db->prepare('UPDATE notes SET title=?,body=?,category=?,updated_at=? WHERE id=? AND user_id=?')->execute([$title,$body,$category,now(),$id,$uid]);
+                }else{
+                    $db->prepare('INSERT INTO notes(user_id,title,body,category,created_at,updated_at) VALUES(?,?,?,?,?,?)')->execute([$uid,$title,$body,$category,now(),now()]);
+                    $id=(int)$db->lastInsertId();
+                }
+                if($upload&&!$editable){
+                    $size=$db->prepare('SELECT COALESCE(SUM(length(CAST(d.markup AS BLOB))),0) FROM note_html_documents d JOIN notes n ON n.id=d.note_id WHERE n.user_id=? AND d.note_id<>?');
+                    $size->execute([$uid,$id]);
+                    if((int)$size->fetchColumn()+strlen($upload[1])>67108864)throw new InvalidArgumentException('سقف فضای HTML یادداشت‌ها (۶۴ مگابایت) پر شده است.');
+                    $db->prepare('INSERT INTO note_html_documents(note_id,filename,markup,updated_at) VALUES(?,?,?,?) ON CONFLICT(note_id) DO UPDATE SET filename=excluded.filename,markup=excluded.markup,updated_at=excluded.updated_at')->execute([$id,$upload[0],$upload[1],now()]);
+                }elseif($remove)$db->prepare('DELETE FROM note_html_documents WHERE note_id=?')->execute([$id]);
+                if(isset($_POST['editor_placement'])&&module_user_can($db,$uid,'notes','publish')){
+                    $placement=work_editor_placement_input($_POST);
+                    if(!$existing&&$placement['status']==='private'){
+                        $db->prepare("INSERT INTO public_listings(user_id,entity_type,entity_id,public_slug,is_public,private_override,show_on_home,allow_feedback,created_at,updated_at) VALUES(?,'note',?,?,0,1,0,0,?,?)")->execute([$uid,$id,public_unique_slug($db,'note','note-'.$id,'',$id),now(),now()]);
+                    }
+                    if($placement['status']!==''&&($placement['status']!=='private'||$existing))work_save_publication($db,$uid,'note',$id,['title'=>$title],$placement);
+                }
+                $db->commit();
+                unset($_SESSION['note_retry'][$uid][$existing]);
+                flash($upload?'فایل HTML وارد و یادداشت ذخیره شد.':($existing?'یادداشت ذخیره شد.':'یادداشت ساخته شد.'));
+            }catch(InvalidArgumentException $e){
+                if($db->inTransaction())$db->rollBack();
+                if(strlen($body)<500000)$_SESSION['note_retry'][$uid]=[$existing=>[$title,$body]];
+                flash($e->getMessage().' یادداشت در این درخواست تغییر نکرد.','error');redirect($back);
+            }catch(Throwable $e){
+                if($db->inTransaction())$db->rollBack();
+                mininote_log_event($config,'error','Note save failed',['type'=>get_class($e),'detail'=>$e->getMessage()]);
+                flash('ذخیرهٔ یادداشت انجام نشد.','error');redirect($back);
             }
-            redirect(url('note', ['id'=>$id]));
+            redirect(url('note',['id'=>$id]));
 
         case 'toggle_note_pin':
             $id = (int)($_POST['id'] ?? 0);
@@ -1018,10 +1055,10 @@
             $id=(int)($_POST['id']??0);if(professional_trash_entity($db,$uid,'template',$id))flash('قالب به سطل زباله منتقل شد.');else flash('انتقال قالب به سطل زباله انجام نشد؛ داده‌ها حفظ شدند.','error');redirect(url('templates'));
 
         case 'restore_trash':
-            $trashId=(int)($_POST['trash_id']??0);[$ok,$msg]=professional_restore_trash($db,$uid,$trashId);flash($msg,$ok?'success':'error');redirect(url('archive'));
+            $trashId=(int)($_POST['trash_id']??0);[$ok,$msg]=professional_restore_trash($db,$uid,$trashId);flash($msg,$ok?'success':'error');redirect(($_POST['return_to']??'')==='link-trash'?url('links',['view'=>'trash']):url('archive'));
 
         case 'purge_trash':
-            $trashId=(int)($_POST['trash_id']??0);[$ok,$msg]=professional_purge_trash($db,$config,$uid,$trashId);flash($msg,$ok?'success':'error');redirect(url('archive'));
+            $trashId=(int)($_POST['trash_id']??0);[$ok,$msg]=professional_purge_trash($db,$config,$uid,$trashId);flash($msg,$ok?'success':'error');redirect(($_POST['return_to']??'')==='link-trash'?url('links',['view'=>'trash']):url('archive'));
 
         case 'bulk_action':
             $type=(string)($_POST['entity_type']??'');$operation=(string)($_POST['operation']??'');$rawIds=is_array($_POST['ids']??null)?$_POST['ids']:[];$ids=array_slice(array_values(array_unique(array_filter(array_map('intval',$rawIds),fn($v)=>$v>0))),0,500);$cfg=professional_entity_config($type);$done=0;

@@ -37,6 +37,7 @@ try{
     }
     db_begin_write_transaction($db);
     if($action==='save'){
+        $back=$id?url('media-library',['id'=>$id]):url('media-library',['new'=>1,'kind'=>$kind==='audio'?'audio':'video']);
         if(!module_user_can($db,$uid,'files',$id?'edit':'create'))throw new InvalidArgumentException('مجوز کافی نیست.');
         $old=$id?work_media_row($db,$id,$uid):null;if($id&&!$old)throw new InvalidArgumentException('رسانه موجود نیست.');
         $title=text_substr($read('title'),0,200);$desc=text_substr($read('description'),0,5000);$transcript=text_substr($read('transcript'),0,30000);
@@ -62,47 +63,46 @@ try{
                 if(!str_starts_with($mime,$kind.'/')||!safe_inline_mime($mime))throw new InvalidArgumentException('فایل انتخاب‌شده موجود نیست یا نوعش سازگار نیست.');
             }
             $source='file';
-        }elseif(in_array($source,['direct','provider','link'],true)){
+        }elseif(in_array($source,['auto','direct','provider','link'],true)){
             $locator=normalize_http_url($read('locator'));
             if(strlen($locator)>2048||!str_starts_with(strtolower($locator),'https://'))throw new InvalidArgumentException('نشانی HTTPS معتبر لازم است.');
-            if($source==='provider'){
+            if($source==='auto'){
+                $provider=work_provider($locator);
+                if($provider){[$source,$locator]=$provider;$kind='video';}
+                else{
+                    $ext=strtolower((string)pathinfo((string)parse_url($locator,PHP_URL_PATH),PATHINFO_EXTENSION));
+                    if(in_array($ext,['mp3','m4a','aac','ogg','oga','flac','wav','opus'],true)){$kind='audio';$source='direct';}
+                    elseif(in_array($ext,['mp4','m4v','webm','ogv','mov','m3u8'],true)){$kind='video';$source='direct';}
+                    else $source='link';
+                }
+            }elseif($source==='provider'){
                 $provider=work_provider($locator);if(!$provider)throw new InvalidArgumentException('لینک این سرویس معتبر نیست؛ می‌توانید آن را به شکل کارت پیوند ثبت کنید.');
                 [$source,$locator]=$provider;$kind='video';
             }
         }else throw new InvalidArgumentException('منبع را انتخاب کنید.');
-        if($id)$db->prepare('UPDATE work_media SET file_id=?,kind=?,source=?,locator=?,title=?,description=?,transcript=?,updated_at=? WHERE id=? AND user_id=?')->execute([$fid,$kind,$source,$locator,$title,$desc,$transcript,now(),$id,$uid]);
-        else{$db->prepare('INSERT INTO work_media(file_id,kind,source,locator,title,description,transcript,updated_at,user_id) VALUES(?,?,?,?,?,?,?,?,?)')->execute([$fid,$kind,$source,$locator,$title,$desc,$transcript,now(),$uid]);$id=(int)$db->lastInsertId();}
+        $captions=array_key_exists('captions_vtt',$_POST)?$read('captions_vtt'):(string)($old['captions_vtt']??'');
+        if($captions!==''&&(strlen($captions)>260000||preg_match('/\A(?:\xEF\xBB\xBF)?WEBVTT(?:[ \t][^\r\n]*)?\r?\n/',$captions)!==1||!preg_match('//u',$captions)))throw new InvalidArgumentException('زیرنویس باید WebVTT معتبر و حداکثر ۲۶۰ کیلوبایت باشد.');
+        if(!in_array($source,['file','direct'],true))$captions='';
+        if($id)$db->prepare('UPDATE work_media SET file_id=?,kind=?,source=?,locator=?,title=?,description=?,transcript=?,captions_vtt=?,updated_at=? WHERE id=? AND user_id=?')->execute([$fid,$kind,$source,$locator,$title,$desc,$transcript,$captions,now(),$id,$uid]);
+        else{$db->prepare('INSERT INTO work_media(file_id,kind,source,locator,title,description,transcript,captions_vtt,updated_at,user_id) VALUES(?,?,?,?,?,?,?,?,?,?)')->execute([$fid,$kind,$source,$locator,$title,$desc,$transcript,$captions,now(),$uid]);$id=(int)$db->lastInsertId();}
+        if(isset($_POST['editor_placement'])&&module_user_can($db,$uid,'files','publish')){
+            $input=work_editor_placement_input($_POST);
+            if($input['status']!==''&&($input['status']!=='private'||work_publication($db,'media',$id)))
+                work_save_publication($db,$uid,'media',$id,['title'=>$title],$input);
+        }
+        if(($noteId=(int)$read('attach_note'))>0){
+            if(!module_user_can($db,$uid,'notes','edit')||!module_user_can($db,$uid,'files','view')||!owned_row($db,'notes',$noteId,$uid))
+                throw new InvalidArgumentException('یادداشت برای اتصال رسانه در دسترس نیست.');
+            $db->prepare('INSERT OR IGNORE INTO work_notes(note_id,media_id,position) VALUES(?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM work_notes WHERE note_id=?))')->execute([$noteId,$id,$noteId]);
+        }
         $back=url('media-library',['id'=>$id]);
     }elseif($action==='publish'){
         $module=['note'=>'notes','media'=>'files'][$kind]??'';
         if(!$module||!module_user_can($db,$uid,$module,'publish')||!module_user_can($db,$uid,$module,'edit'))throw new InvalidArgumentException('مجوز انتشار ندارید.');
         $entity=$kind==='note'?owned_row($db,'notes',$id,$uid):work_media_row($db,$id,$uid);
         if(!$entity)throw new InvalidArgumentException('محتوا پیدا نشد.');
-        $slug=strtolower(public_slugify($read('slug')));$title=text_substr($read('title'),0,200);$status=$read('status');
-        if($slug===''||$title===''||!in_array($status,['private','public','unlisted','password'],true))throw new InvalidArgumentException('عنوان، وضعیت و آدرس معتبر لازم است.');
-        if(!work_slug_available($db,$slug,$kind,$id))throw new InvalidArgumentException('این آدرس رزرو شده یا قبلاً استفاده شده است.');
-        $old=work_publication($db,$kind,$id);$hash=$old['password_hash']??'';
-        if($status==='password'){
-            $pw=$read('password');
-            if($pw!==''&&(strlen($pw)<8||strlen($pw)>72))throw new InvalidArgumentException('رمز باید بین ۸ تا ۷۲ بایت باشد.');
-            if($pw!=='')$hash=password_hash($pw,PASSWORD_DEFAULT);
-            if($hash==='')throw new InvalidArgumentException('رمز لازم است.');
-        }else $hash='';
-        $cover=$old['cover_id']??null;
-        if(isset($_POST['cover_id'])&&module_user_can($db,$uid,'files','view')){
-            $cover=(int)$read('cover_id')?:null;
-            if($cover){
-                $query=$db->prepare("SELECT 1 FROM user_files WHERE id=? AND user_id=? AND mime_type IN ('image/jpeg','image/png','image/webp','image/avif','image/gif')");$query->execute([$cover,$uid]);
-                if(!$query->fetchColumn())throw new InvalidArgumentException('تصویر جلد معتبر نیست.');
-            }
-        }
-        $db->prepare('INSERT INTO work_publications(user_id,kind,entity_id,title,description,status,slug,password_hash,show_home,allow_index,allow_download,cover_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,entity_id) DO UPDATE SET title=excluded.title,description=excluded.description,status=excluded.status,slug=excluded.slug,password_hash=excluded.password_hash,show_home=excluded.show_home,allow_index=excluded.allow_index,allow_download=excluded.allow_download,cover_id=excluded.cover_id')->execute([$uid,$kind,$id,$title,text_substr($read('description'),0,5000),$status,$slug,$hash,(int)isset($_POST['show_home']),(int)isset($_POST['allow_index']),(int)isset($_POST['allow_download']),$cover]);
-        $p=work_publication($db,$kind,$id);
-        $db->prepare('INSERT OR IGNORE INTO work_paths VALUES(?,?)')->execute([$slug,$p['id']]);
-        if($kind==='note'){
-            $db->prepare("INSERT INTO public_listings(user_id,entity_type,entity_id,public_slug,is_public,private_override,show_on_home,allow_feedback,created_at,updated_at) VALUES(?,'note',?,?,0,1,0,0,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET is_public=0,private_override=1,show_on_home=0,updated_at=excluded.updated_at")->execute([$uid,$id,public_unique_slug($db,'note','note-'.$id,'',$id),now(),now()]);
-            $db->prepare("UPDATE public_shares SET is_active=0 WHERE user_id=? AND entity_type='note' AND entity_id=?")->execute([$uid,$id]);
-        }else $back=url('media-library',['id'=>$id]);
+        work_save_publication($db,$uid,$kind,$id,$entity,$_POST);
+        if($kind==='media')$back=url('media-library',['id'=>$id]);
     }elseif($action==='attach'||$action==='detach'){
         if($action==='attach')$id=(int)$read('media_id');
         if(!module_user_can($db,$uid,'notes','edit')||!module_user_can($db,$uid,'files','view')||!owned_row($db,'notes',$note,$uid)||!work_media_row($db,$id,$uid))throw new InvalidArgumentException('یادداشت یا رسانه در دسترس نیست.');

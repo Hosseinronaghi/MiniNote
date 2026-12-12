@@ -2,14 +2,17 @@
 
 MiniNote is a lightweight self-hosted personal workspace built with PHP, SQLite and vanilla JavaScript. It combines projects, recursive stages, workflow templates, checklists, notes, bookmarks, files, reminders, public/share pages and media/voice attachments without requiring a heavy framework or build pipeline.
 
-## Download MiniNote 1.9.0
+## MiniNote 2.1.0
 
-- [Signed installation and update ZIP](https://raw.githubusercontent.com/Hosseinronaghi/MiniNote/main/releases/mininote-php-workspace-v1.9.0.zip)
-- [SHA-256 checksum](releases/mininote-php-workspace-v1.9.0.zip.sha256)
-- [Persian installation guide](INSTALL-FA.md) and [release notes](RELEASE-1.9.0-FA.md)
+[Download signed ZIP · دریافت نسخهٔ امضاشده](https://raw.githubusercontent.com/Hosseinronaghi/MiniNote/main/releases/mininote-php-workspace-v2.1.0.zip) · [SHA-256](releases/mininote-php-workspace-v2.1.0.zip.sha256) · [نصب](INSTALL-FA.md) · [ارتقا](UPGRADE.md)
 
-For a fresh installation, extract the signed ZIP and follow the installation guide.
-The in-app updater requires an installed 1.8.0 baseline; this ZIP is not a direct in-app update for the old GitHub 1.4.0 release. Use the signed ZIP rather than GitHub’s automatic source archives for in-app updates.
+در صفحهٔ «امروز» ایده‌ها را سریع ثبت کنید، کارهای عقب‌افتاده را جدا ببینید و پیشرفت پروژه‌ها را پیگیری کنید.
+
+[![MiniNote — نمای امروز با داده‌های نمونه](releases/MiniNote-Today.png)](releases/MiniNote-Today.png)
+
+Quick capture, separate overdue and daily reminders, progress tracking, expanded search and conflict detection in the note editor. [Release report in Persian](releases/MiniNote-2.1.0-Audit-FA.md).
+
+Use the signed ZIP above for installation or in-app updates. Back up data and uploads first. Upgrade tested from 2.0.4. The repository README includes the preview and download links; the downloadable ZIP retains its original signed documentation.
 
 ## 1.9.0
 

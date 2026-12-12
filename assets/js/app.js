@@ -429,7 +429,7 @@ document.addEventListener('submit',event=>{
   // Inputs keep a Paste helper only. Copy is intentionally limited to readable titles/descriptions/content.
   const skipTypes = new Set(['hidden','file','password','checkbox','radio','submit','button','reset','image','color','range','date','time','datetime-local','month','week','number']);
   document.querySelectorAll('input, textarea').forEach(control => {
-    if (control.closest('.clipboard-field') || control.classList.contains('task-title-input') || control.matches('[data-jalali-date],input[type="time"]') || control.disabled || control.readOnly || control.classList.contains('rich-editor-source')) return;
+    if (control.closest('.clipboard-field') || control.classList.contains('task-title-input') || control.matches('#capture-text,[data-jalali-date],input[type="time"]') || control.disabled || control.readOnly || control.classList.contains('rich-editor-source')) return;
     const type = (control.getAttribute('type') || 'text').toLowerCase();
     if (control.tagName === 'INPUT' && (skipTypes.has(type)||!control.matches('input[type=url],[data-paste-helper]'))) return;
     const wrap = document.createElement('span'); wrap.className = 'clipboard-field';
@@ -507,8 +507,48 @@ document.addEventListener('submit',event=>{
     const toolbar = form.querySelector('.rich-toolbar');
     if (!editor || !source || !toolbar) return;
 
-    const sync = () => { source.value = editor.innerHTML.trim(); };
+    const tabs = form.querySelector('.studio-editor-tabs');
+    let visual = true;
+    const sync = () => { if (visual) source.value = editor.innerHTML.trim(); };
     const focus = () => { editor.focus(); };
+    // Import source as inert nodes. Rebuild only the formatting tags the server stores.
+    const importSource = value => {
+      const parsed = document.createElement('template');
+      parsed.innerHTML = value.replace(/\r\n?/g, '\n');
+      const allowed = new Set(['p','br','strong','b','em','i','u','h2','h3','ul','ol','li','blockquote','a','div']);
+      const skip = new Set(['script','style','iframe','object','embed','template']);
+      const insert = (node, parent, depth) => {
+        if (depth > 100) return;
+        if (node.nodeType === Node.TEXT_NODE) { parent.append(document.createTextNode(node.data)); return; }
+        if (node.nodeType !== Node.ELEMENT_NODE || skip.has(node.localName)) return;
+        const name = node.localName;
+        let target = parent;
+        if (allowed.has(name)) {
+          target = document.createElement(name === 'div' ? 'p' : name);
+          if (name === 'a') {
+            const href = node.getAttribute('href') || '';
+            try { const url = new URL(href); if (['https:', 'http:'].includes(url.protocol)) target.href = url.href; } catch (_) {}
+          }
+          parent.append(target);
+        }
+        node.childNodes.forEach(child => insert(child,target,depth+1));
+      };
+      const fragment = document.createDocumentFragment();
+      if (!parsed.content.querySelector('*')) value.split(/\r?\n/).forEach((line,i) => {if(i)fragment.append(document.createElement('br'));fragment.append(document.createTextNode(line));});
+      else parsed.content.childNodes.forEach(node => insert(node,fragment,0));
+      editor.replaceChildren(fragment);
+    };
+    if (tabs) {
+      const switchTo = next => {
+        if (next === visual) return;
+        if (next) importSource(source.value); else sync();
+        visual = next; editor.hidden = !visual; toolbar.hidden = !visual; source.hidden = visual;
+        tabs.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed',String((button.dataset.editorMode==='visual')===visual)));
+        (visual ? editor : source).focus();
+      };
+      tabs.hidden = false; editor.hidden = false; toolbar.hidden = false; source.hidden = true;
+      tabs.addEventListener('click', event => {const button=event.target.closest('[data-editor-mode]');if(button)switchTo(button.dataset.editorMode==='visual');});
+    }
 
     toolbar.addEventListener('mousedown', e => {
       if (e.target.closest('button')) e.preventDefault();

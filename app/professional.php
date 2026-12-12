@@ -283,6 +283,10 @@ function professional_collect_entity(PDO $db,int $uid,string $type,int $id): ?ar
     $cfg=professional_entity_config($type);if(!$cfg)return null;[$table,$titleCol]=$cfg;$q=$db->prepare("SELECT * FROM $table WHERE id=? AND user_id=?");$q->execute([$id,$uid]);$row=$q->fetch();if(!$row)return null;
     professional_snapshot_entity($db,$uid,$type,$id);
     $v=$db->prepare('SELECT snapshot_json FROM entity_versions WHERE user_id=? AND entity_type=? AND entity_id=? ORDER BY id DESC LIMIT 1');$v->execute([$uid,$type,$id]);$payload=json_decode((string)$v->fetchColumn(),true);if(!is_array($payload))$payload=['entity'=>$row];
+    if($type==='note'&&function_exists('note_html_schema')){
+        $doc=$db->prepare('SELECT * FROM note_html_documents WHERE note_id=?');$doc->execute([$id]);
+        if($docRow=$doc->fetch())$payload['note_html_documents']=[$docRow];
+    }
     return ['title'=>(string)($row[$titleCol]??''),'payload'=>$payload];
 }
 
@@ -314,7 +318,7 @@ function professional_restore_trash(PDO $db,int $uid,int $trashId): array
     db_begin_write_transaction($db);try{
         professional_insert_snapshot_row($db,$table,$payload['entity']);
         $plans=[];
-        if($type==='note'){$plans=[['note_media','note_media'],['project_stage_note_links','stage_note_links']];if(!empty($payload['work_notes']))$plans[]=['work_notes','work_notes'];}
+        if($type==='note'){$plans=[['note_media','note_media'],['project_stage_note_links','stage_note_links']];if(!empty($payload['work_notes']))$plans[]=['work_notes','work_notes'];if(!empty($payload['note_html_documents']))$plans[]=['note_html_documents','note_html_documents'];}
         elseif($type==='checklist')$plans=[['checklist_items','items'],['project_stage_checklist_links','stage_checklist_links'],['project_stage_checklist_items','stage_checklist_items']];
         elseif($type==='template')$plans=[['workflow_template_stages','items'],['project_stage_template_links','stage_template_links'],['project_stage_template_items','stage_template_items']];
         elseif($type==='project')$plans=[['project_stages','stages'],['project_supplemental_notes','supplements'],['project_files','project_files'],['project_stage_note_links','stage_note_links'],['project_stage_template_links','stage_template_links'],['project_stage_template_items','stage_template_items'],['project_stage_checklist_links','stage_checklist_links'],['project_stage_checklist_items','stage_checklist_items'],['project_stage_dependencies','stage_dependencies'],['project_stage_comments','stage_comments']];

@@ -30,7 +30,7 @@ $config += [
     'max_bookmarks_file_mb' => 16,
     'link_health_batch' => 10,
     'link_health_timeout' => 6,
-    'work_friendly_urls' => filter_var(getenv('MININOTE_WORK_FRIENDLY_URLS')?:'false', FILTER_VALIDATE_BOOLEAN),
+    'work_friendly_urls' => filter_var((getenv('MININOTE_WORK_FRIENDLY_URLS')===false ? 'true' : getenv('MININOTE_WORK_FRIENDLY_URLS')), FILTER_VALIDATE_BOOLEAN),
     'session_name' => 'mininote_session',
 ];
 
@@ -127,6 +127,8 @@ require_once __DIR__.'/maintenance.php';
 require_once __DIR__.'/release_signatures.php';
 
 require_once __DIR__.'/work_publish.php';
+require_once __DIR__.'/note_html.php';
+require_once __DIR__.'/studio_editor.php';
 
 $db = db($config['db_path']);
 
@@ -134,7 +136,7 @@ $db = db($config['db_path']);
 // Older releases rebuilt/backfilled schema data on every request, which made
 // simple toggles and page loads unnecessarily expensive on SQLite/shared hosts.
 $db->exec('CREATE TABLE IF NOT EXISTS app_meta (meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL)');
-$schemaTarget = 190;
+$schemaTarget = 193;
 $schemaStmt = $db->prepare('SELECT meta_value FROM app_meta WHERE meta_key=? LIMIT 1');
 $schemaStmt->execute(['schema_version']);
 $schemaCurrent = (int)($schemaStmt->fetchColumn() ?: 0);
@@ -159,6 +161,7 @@ if ($schemaCurrent < $schemaTarget) {
         modules_initialize_schema($db);
         advanced_initialize_schema($db);
         work_publish_schema($db);
+        note_html_schema($db);
         seed_link_types($db);
         backfill_normalized_links($db);
         $saveSchema = $db->prepare('INSERT INTO app_meta(meta_key,meta_value) VALUES(?,?) ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value');

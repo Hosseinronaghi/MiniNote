@@ -16,9 +16,9 @@ RewriteRule ^file/([A-Za-z0-9_-]+)/?$ public-file.php?token=$1 [QSA,L]
 RewriteRule ^files/manual/(.+)$ public-file.php?manual=$1 [B,QSA,L]
 RewriteRule ^links/?$ index.php?page=public-links [QSA,L]
 RewriteRule ^share/([A-Fa-f0-9]+)/?$ index.php?page=share&token=$1 [QSA,L]
-RewriteRule ^p/(.+)/?$ index.php?page=public-item&type=project&slug=$1 [QSA,L]
-RewriteRule ^n/(.+)/?$ index.php?page=public-item&type=note&slug=$1 [QSA,L]
-RewriteRule ^c/(.+)/?$ index.php?page=public-item&type=checklist&slug=$1 [QSA,L]
+RewriteRule ^p/([^/]+)/?$ index.php?page=public-item&type=project&slug=$1 [B,L]
+RewriteRule ^n/([^/]+)/?$ index.php?page=public-item&type=note&slug=$1 [B,L]
+RewriteRule ^c/([^/]+)/?$ index.php?page=public-item&type=checklist&slug=$1 [B,L]
 
 # Friendly root project slugs, e.g. /work/sample-project. Keep after all reserved routes.
 RewriteCond %{REQUEST_FILENAME} !-f

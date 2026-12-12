@@ -24,6 +24,8 @@ find . -type f -name '*.php' \
 
 node --check assets/js/app.js
 node --check assets/js/workspace.js
+node --check assets/js/work-publish.js
+node --check tests/work-publication-http.cjs
 node --check tests/browser-workspace.cjs
 node --check sw.js
 node tools/verify-signature.cjs
@@ -44,7 +46,7 @@ php tests/library-recovery-integration.php
 version=$(tr -d '[:space:]' < VERSION)
 manifest_version=$(node -e "process.stdout.write(String(JSON.parse(require('fs').readFileSync('update-manifest.json','utf8')).version))")
 [ "$version" = "$manifest_version" ] || { echo "VERSION and update-manifest.json differ" >&2; exit 1; }
-rg -q '\$schemaTarget = 190;' app/bootstrap.php || { echo "schema target is not 190" >&2; exit 1; }
+rg -q '\$schemaTarget = 193;' app/bootstrap.php || { echo "schema target is not 193" >&2; exit 1; }
 if rg -n '\)[[:space:]]*:[[:space:]]*never\b' -g '*.php' .; then
   echo "PHP 8.1-only never return type found while PHP 8.0 is supported" >&2
   exit 1

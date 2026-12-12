@@ -1,6 +1,6 @@
 const PREFIX='mininote-static:'+self.registration.scope+':';
-const CACHE=PREFIX+'1.9.0';
-const STATIC=['./assets/css/app.css?v=1.9.0','./assets/js/app.js?v=1.9.0','./assets/js/work-publish.js?v=1.9.0','./assets/js/workspace.js?v=1.9.0','./assets/css/workspace.css?v=1.9.0','./assets/app-icon.svg','./manifest.webmanifest','./offline.html'];
+const CACHE=PREFIX+'2.1.0';
+const STATIC=['./assets/css/app.css?v=2.1.0','./assets/css/studio.css?v=2.1.0','./assets/js/app.js?v=2.1.0','./assets/js/work-publish.js?v=2.1.0','./assets/js/workspace.js?v=2.1.0','./assets/css/workspace.css?v=2.1.0','./assets/app-icon.svg','./manifest.webmanifest','./offline.html'];
 self.addEventListener('install',event=>{self.skipWaiting();event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(STATIC)).catch(()=>{}));});
 self.addEventListener('activate',event=>{event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE&&k.startsWith(PREFIX)).map(k=>caches.delete(k)))),self.clients.claim()]));});
 self.addEventListener('fetch',event=>{

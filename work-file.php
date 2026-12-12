@@ -19,6 +19,13 @@ if($pid){
     $u=require_auth();$uid=(int)$u['id'];$ok=module_user_can($db,$uid,'files','view');
 }
 $m=$ok?work_media_row($db,$id,$uid):null;
+if(isset($_GET['captions'])){
+    if(!$m||empty($m['captions_vtt'])||!in_array($m['source'],['file','direct'],true)){http_response_code(404);exit;}
+    header('Content-Type: text/vtt; charset=utf-8');
+    header('Cache-Control: private, no-store');
+    if(($_SERVER['REQUEST_METHOD']??'GET')!=='HEAD')echo $m['captions_vtt'];
+    exit;
+}
 if(!$m||$m['source']!=='file'||($p&&isset($_GET['download'])&&!(int)$p['allow_download'])){http_response_code(404);exit;}
 $q=$db->prepare('SELECT * FROM user_files WHERE id=? AND user_id=?');$q->execute([$m['file_id'],$uid]);$file=$q->fetch();
 $path=$file?managed_upload_path($config,$file['stored_name']):null;

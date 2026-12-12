@@ -1,3 +1,18 @@
+## 2.0.4
+
+- Inline HTML documents inherit the site font and use the full article layout.
+- Choose public destinations from note and media editors; attach media when saving.
+
+## 2.0.3
+
+- Preview and import HTML or ZIP into notes, with isolated original layout and an editable text mode.
+- Local CSS, image and font support for portable ZIP folders, with note publication permissions.
+
+## 2.0.0
+
+- Studio visual system and shorter public URLs for existing publications.
+- Publication management and copy-link controls.
+
 ## 1.9.0
 
 - Independent audio/video library and note attachments, access-controlled publications and friendly URLs.

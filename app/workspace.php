@@ -1,9 +1,31 @@
 <?php
 /** One batched completion model used by page rendering and mutation responses. */
 function project_completion_metrics(PDO $db,int $projectId): array {
-    $q=$db->prepare('SELECT id,parent_stage_id,is_done,weight,completed_at FROM project_stages WHERE project_id=?');$q->execute([$projectId]);$rows=[];$children=[];foreach($q as $r){$rows[(int)$r['id']]=$r;$children[(int)($r['parent_stage_id']??0)][]=(int)$r['id'];}
-    $requirements=[];
-    foreach(['project_stage_template_items'=>['workflow_template_stages','template_stage_id'],'project_stage_checklist_items'=>['checklist_items','checklist_item_id']] as $table=>$src){[$source,$column]=$src;$q=$db->prepare("SELECT i.stage_id,CASE WHEN i.sync_enabled=1 AND s.id IS NOT NULL THEN s.is_done ELSE i.is_done END done FROM $table i LEFT JOIN $source s ON s.id=i.$column WHERE i.project_id=?");$q->execute([$projectId]);foreach($q as $r)$requirements[(int)$r['stage_id']][]=(int)$r['done'];}
+    return project_progress_batch($db,[$projectId])[$projectId];
+}
+function project_progress_batch(PDO $db,array $ids): array {
+    $result=[];
+    foreach(array_chunk(array_unique(array_map('intval',$ids)),200) as $chunk){
+        $marks=implode(',',array_fill(0,count($chunk),'?'));
+        $q=$db->prepare("SELECT project_id,id,parent_stage_id,is_done,weight,completed_at FROM project_stages WHERE project_id IN ($marks)");
+        $q->execute($chunk);
+        $groups=$requirements=[];
+        foreach($q as $r)$groups[$r['project_id']][]=$r;
+        foreach(['project_stage_template_items'=>['workflow_template_stages','template_stage_id'],'project_stage_checklist_items'=>['checklist_items','checklist_item_id']] as $table=>[$source,$column]){
+            $q=$db->prepare("SELECT i.project_id,i.stage_id,CASE WHEN i.sync_enabled=1 AND s.id IS NOT NULL THEN s.is_done ELSE i.is_done END done FROM $table i LEFT JOIN $source s ON s.id=i.$column WHERE i.project_id IN ($marks)");
+            $q->execute($chunk);
+            foreach($q as $r)$requirements[$r['project_id']][$r['stage_id']][]=(int)$r['done'];
+        }
+        foreach($chunk as $id)$result[$id]=project_progress_tree($id,$groups[$id]??[],$requirements[$id]??[]);
+    }
+    return $result;
+}
+function project_progress_tree(int $projectId,array $stages,array $requirements): array {
+    $rows=$children=[];
+    foreach($stages as $r){
+        $rows[(int)$r['id']]=$r;
+        $children[(int)($r['parent_stage_id']??0)][]=(int)$r['id'];
+    }
     $cache=[];$visiting=[];$fraction=function(int $id)use(&$fraction,&$cache,&$visiting,$rows,$children,$requirements):float{
         if(isset($cache[$id]))return $cache[$id];if(isset($visiting[$id])||!isset($rows[$id]))return 0;$visiting[$id]=true;$sum=0;$weight=0;
         foreach($children[$id]??[] as $child){$w=max(.1,(float)$rows[$child]['weight']);$sum+=$w*$fraction($child);$weight+=$w;}

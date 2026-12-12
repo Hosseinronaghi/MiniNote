@@ -34,7 +34,7 @@ function workspace_record_recent(PDO $db,int $uid,string $kind,int $id): void {
 }
 function render_workspace_recents(PDO $db,int $uid): void {
     $q=$db->prepare('SELECT * FROM recent_entities WHERE user_id=? ORDER BY opened_at DESC,rowid DESC LIMIT 10');$q->execute([$uid]);$out='';$map=['project'=>'projects','note'=>'notes','checklist'=>'checklists','favorite'=>'favorites','link'=>'links'];foreach($q as $r){$table=$map[$r['kind']]??'';if(!$table||!module_user_can($db,$uid,$table,'view'))continue;$row=$r['kind']==='favorite'?favorite_get($db,$uid,(int)$r['entity_id']):owned_row($db,$table,(int)$r['entity_id'],$uid);if($row)$out.='<a class="related-mini-row" href="'.e(url($r['kind'],['id'=>$r['entity_id']])).'">'.e($row['title']).'</a>';}
-    if($out!=='')echo '<section class="panel"><h2>آخرین موارد بازشده</h2>'.$out.'</section>';
+    if($out!=='')echo '<section class="panel mn-recent"><h2>آخرین موارد بازشده</h2><div class="mn-recent-list">'.$out.'</div></section>';
 }
 
 function render_favorite_readonly(PDO $db,int $uid,array $r): void {
