@@ -1,0 +1,36 @@
+name: Publish MiniNote 2.1.0
+on:
+  push:
+    branches: [publish/mininote-2.1.0]
+    paths: [.github/workflows/publish-210.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Hosseinronaghi/MiniNote'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e1d933f514401b4fb1208410e60deb3230e55ba6
+          persist-credentials: false
+      - run: |
+          set -eu
+          node tools/verify-signature.cjs
+          cd releases
+          echo '380e3668d82b47ec1e6c058bfd8410e576824c462d8fb568d73401643033ddc4  mininote-php-workspace-v2.1.0.zip' | sha256sum -c -
+          sha256sum -c mininote-php-workspace-v2.1.0.zip.sha256
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          **[دانلود بستهٔ امضاشده برای نصب و بروزرسانی](https://github.com/Hosseinronaghi/MiniNote/releases/download/v2.1.0/mininote-php-workspace-v2.1.0.zip)**
+
+          ثبت سریع، تفکیک یادآوری‌های امروز و عقب‌افتاده، نمایش پیشرفت پروژه‌ها، جست‌وجوی رسانه، تشخیص ویرایش هم‌زمان یادداشت و تنظیمات یکپارچهٔ انتشار.
+
+          ابتدا بکاپ بگیرید. برای ارتقا از تنظیمات → بروزرسانی، فایل امضاشدهٔ بالا را انتخاب کنید.
+
+          Use the signed installer above, not the automatic source archives. [Upgrade guide](https://github.com/Hosseinronaghi/MiniNote/blob/v2.1.0/UPGRADE.md)
+
+          ![MiniNote — امروز](https://raw.githubusercontent.com/Hosseinronaghi/MiniNote/v2.1.0/releases/MiniNote-Today.png)
+          EOF
+          gh release create v2.1.0 --repo Hosseinronaghi/MiniNote --target e1d933f514401b4fb1208410e60deb3230e55ba6 --latest --title 'MiniNote 2.1.0' --notes-file "$RUNNER_TEMP/notes.md" mininote-php-workspace-v2.1.0.zip mininote-php-workspace-v2.1.0.zip.sha256 MiniNote-Today.png MiniNote-2.1.0-Audit-FA.md
+        env:
+          GH_TOKEN: ${{ github.token }}
